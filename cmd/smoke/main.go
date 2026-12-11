@@ -6447,18 +6447,20 @@ func main() {
 		expectVerify("revoked full verify", faHost1, full.Token, http.StatusUnauthorized)
 		log.Printf("  revoked PAT id=%d → API 401 pat_invalid, verify 401 ✓", full.PAT.ID)
 
-		step(fmt.Sprintf("pat %d/%d — OIDC sign-in with a PAT: code → tokens (amr=pat, no sid), unlisted app → 403, revoked PAT ends code exchange and refresh", 9, nPAT))
+		step(fmt.Sprintf("pat %d/%d — OIDC sign-in with a PAT: code → tokens (amr=pat, no sid), unlisted app and forward-auth app → 403, revoked PAT ends code exchange and refresh", 9, nPAT))
 		{
 			noFollow := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 			// patAuthorize presents only the PAT header on /oauth/authorize, with
 			// no cookie jar, and does not follow the redirect.
-			patAuthorize := func(token string) (status int, verifier, code, body string) {
+			// patAuthorizeTo takes the target client, so the forward-auth refusal
+			// below can use the same request shape; patAuthorize is the RP case.
+			patAuthorizeTo := func(token, clientID, redirectURI string) (status int, verifier, code, body string) {
 				verifier, challenge := genPKCE()
 				state := randState()
 				q := url.Values{
 					"response_type":         {"code"},
-					"client_id":             {rpClientID},
-					"redirect_uri":          {rpRedirectURI},
+					"client_id":             {clientID},
+					"redirect_uri":          {redirectURI},
 					"scope":                 {"openid profile offline_access"},
 					"state":                 {state},
 					"nonce":                 {randState()},
@@ -6477,16 +6479,22 @@ func main() {
 				raw, _ := io.ReadAll(resp.Body)
 				resp.Body.Close()
 				if resp.StatusCode != http.StatusFound {
+					if resp.Header.Get("Location") != "" || len(resp.Header.Values("Set-Cookie")) != 0 {
+						log.Fatalf("pat oidc: a direct %d answer redirected or set a cookie", resp.StatusCode)
+					}
 					return resp.StatusCode, "", "", string(raw)
 				}
 				if len(resp.Header.Values("Set-Cookie")) != 0 {
 					log.Fatalf("pat oidc: PAT authorize set a cookie: %v", resp.Header.Values("Set-Cookie"))
 				}
-				code, err = parseAuthorizeRedirect(resp.Header.Get("Location"), rpRedirectURI, state, issuer)
+				code, err = parseAuthorizeRedirect(resp.Header.Get("Location"), redirectURI, state, issuer)
 				if err != nil {
 					log.Fatalf("pat oidc: authorize redirect: %v", err)
 				}
 				return resp.StatusCode, verifier, code, ""
+			}
+			patAuthorize := func(token string) (status int, verifier, code, body string) {
+				return patAuthorizeTo(token, rpClientID, rpRedirectURI)
 			}
 			// patCode runs /authorize for a token that must succeed and returns the
 			// code and its PKCE verifier.
@@ -6552,6 +6560,14 @@ func main() {
 				log.Fatalf("pat oidc: unlisted selected_apps PAT: want 403 access_denied, got %d — %s", status, firstN(body, 300))
 			}
 			log.Printf("  selected_apps PAT without %s → 403 access_denied ✓", rpClientID)
+
+			// A forward-auth application is reached by header at the gateway, so
+			// signing in to it with a PAT is refused even when the token lists it.
+			faTok := createPAT("smoke-oidc-fa", "selected_apps", []string{faClient})
+			if status, _, _, body := patAuthorizeTo(faTok.Token, faClient, "https://"+faHost1+"/.prohibitorum-forward-auth/callback"); status != http.StatusForbidden || !strings.Contains(body, "access_denied") {
+				log.Fatalf("pat oidc: forward-auth client with PAT: want 403 access_denied, got %d — %s", status, firstN(body, 300))
+			}
+			log.Printf("  PAT listing forward-auth app %s → 403 access_denied, no redirect, no cookie ✓", faClient)
 
 			// Revoking the token ends a code that was already issued.
 			doomed := createPAT("smoke-oidc-doomed", "all_apps", nil)

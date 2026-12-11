@@ -275,9 +275,25 @@ func TestRouteTableAuthorizeWithPATHasNoCORS(t *testing.T) {
 	req.Header.Set(pat.HeaderName, "not-a-token")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
-	for name := range rec.Header() {
-		if strings.HasPrefix(http.CanonicalHeaderKey(name), "Access-Control-Allow-") {
-			t.Errorf("PAT authorize response carries %s", name)
+	// The request must have reached the PAT path, or the check below proves nothing.
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Header().Get("WWW-Authenticate"), "invalid_token") {
+		t.Fatalf("status %d, WWW-Authenticate %q; want 401 invalid_token", rec.Code, rec.Header().Get("WWW-Authenticate"))
+	}
+	noCORS := func(what string, rec *httptest.ResponseRecorder) {
+		for name := range rec.Header() {
+			if strings.HasPrefix(http.CanonicalHeaderKey(name), "Access-Control-") {
+				t.Errorf("%s carries %s", what, name)
+			}
 		}
 	}
+	noCORS("PAT authorize response", rec)
+
+	pre := httptest.NewRequest(http.MethodOptions, "/oauth/authorize", nil)
+	pre.Host = "id.example"
+	pre.Header.Set("Origin", "https://evil.example")
+	pre.Header.Set("Access-Control-Request-Method", "GET")
+	pre.Header.Set("Access-Control-Request-Headers", "x-prohibitorum-pat")
+	preRec := httptest.NewRecorder()
+	router.ServeHTTP(preRec, pre)
+	noCORS("authorize preflight", preRec)
 }
