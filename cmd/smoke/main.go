@@ -70,7 +70,7 @@ const (
 	nHardening  = 14
 	nConsent    = 2
 	nAdmin      = 8
-	nPAT        = 8
+	nPAT        = 9
 	nSteam      = 5
 	nVRChat     = 24
 )
@@ -6446,6 +6446,156 @@ func main() {
 		expectAPI("revoked full", "GET", "/api/prohibitorum/me", full.Token, nil, http.StatusUnauthorized, "pat_invalid")
 		expectVerify("revoked full verify", faHost1, full.Token, http.StatusUnauthorized)
 		log.Printf("  revoked PAT id=%d → API 401 pat_invalid, verify 401 ✓", full.PAT.ID)
+
+		step(fmt.Sprintf("pat %d/%d — OIDC sign-in with a PAT: code → tokens (amr=pat, no sid), unlisted app → 403, revoked PAT ends code exchange and refresh", 9, nPAT))
+		{
+			dsn := os.Getenv("PROHIBITORUM_DATABASE_URL")
+			// patAuthorize presents only the PAT header on /oauth/authorize, with
+			// no cookie jar, and does not follow the redirect.
+			patAuthorize := func(token string) (int, string, string) {
+				verifier, challenge := genPKCE()
+				state := randState()
+				q := url.Values{
+					"response_type":         {"code"},
+					"client_id":             {rpClientID},
+					"redirect_uri":          {rpRedirectURI},
+					"scope":                 {"openid profile offline_access"},
+					"state":                 {state},
+					"nonce":                 {randState()},
+					"code_challenge":        {challenge},
+					"code_challenge_method": {"S256"},
+				}
+				req, err := http.NewRequest(http.MethodGet, *baseURL+"/oauth/authorize?"+q.Encode(), nil)
+				if err != nil {
+					log.Fatalf("pat oidc: build authorize request: %v", err)
+				}
+				req.Header.Set("X-Prohibitorum-PAT", token)
+				hc := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+				resp, err := hc.Do(req)
+				if err != nil {
+					log.Fatalf("pat oidc: GET /oauth/authorize: %v", err)
+				}
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusFound {
+					return resp.StatusCode, "", string(body)
+				}
+				if len(resp.Header.Values("Set-Cookie")) != 0 {
+					log.Fatalf("pat oidc: PAT authorize set a cookie: %v", resp.Header.Values("Set-Cookie"))
+				}
+				code, err := parseAuthorizeRedirect(resp.Header.Get("Location"), rpRedirectURI, state, issuer)
+				if err != nil {
+					log.Fatalf("pat oidc: authorize redirect: %v", err)
+				}
+				return resp.StatusCode, verifier + " " + code, ""
+			}
+			// patCode runs /authorize for a token that must succeed and returns the
+			// code and its PKCE verifier.
+			patCode := func(token string) (verifier, code string) {
+				status, vc, body := patAuthorize(token)
+				if status != http.StatusFound {
+					log.Fatalf("pat oidc: authorize with PAT: want 302, got %d — %s", status, firstN(body, 300))
+				}
+				verifier, code, _ = strings.Cut(vc, " ")
+				return verifier, code
+			}
+			exchange := func(verifier, code string) (*oidcTokenResponse, error) {
+				return tokenExchange(*baseURL, rpClientID, rpSecret, url.Values{
+					"grant_type":    {"authorization_code"},
+					"code":          {code},
+					"redirect_uri":  {rpRedirectURI},
+					"code_verifier": {verifier},
+				})
+			}
+			revokePAT := func(id int32) {
+				resp, err := c.postJSONRaw("/api/prohibitorum/accounts/tokens/revoke", map[string]any{"id": id})
+				if err != nil {
+					log.Fatalf("pat oidc: revoke PAT %d: %v", id, err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusNoContent {
+					log.Fatalf("pat oidc: revoke PAT %d: want 204, got %d", id, resp.StatusCode)
+				}
+			}
+			// grantRP lists the RP on a selected_apps token directly in the
+			// database, then checks the row landed.
+			grantRP := func(id int32) {
+				rows, err := dbScalar(dsn, fmt.Sprintf("INSERT INTO personal_access_token_app (pat_id, client_id) VALUES (%d, '%s') RETURNING pat_id", id, rpClientID))
+				if err != nil || len(rows) != 1 {
+					log.Fatalf("pat oidc: list %s on PAT %d: %v (%v)", rpClientID, id, rows, err)
+				}
+			}
+
+			var adminAccount struct {
+				OIDCSubject string `json:"oidcSubject"`
+			}
+			if err := c.get(fmt.Sprintf("/api/prohibitorum/accounts/%d", patMe.ID), &adminAccount); err != nil {
+				log.Fatalf("pat oidc: GET account: %v", err)
+			}
+
+			listed := createPAT("smoke-oidc-listed", "selected_apps", []string{faClient})
+			grantRP(listed.PAT.ID)
+			verifier, code := patCode(listed.Token)
+			tok, err := exchange(verifier, code)
+			if err != nil {
+				log.Fatalf("pat oidc: code exchange: %v", err)
+			}
+			idClaims, err := verifyIDToken(*baseURL, tok.IDToken)
+			if err != nil {
+				log.Fatalf("pat oidc: verify id_token: %v", err)
+			}
+			if got := str(idClaims["sub"]); got == "" || got != adminAccount.OIDCSubject {
+				log.Fatalf("pat oidc: id_token sub = %q, want %q", got, adminAccount.OIDCSubject)
+			}
+			if amr, _ := idClaims["amr"].([]any); len(amr) != 1 || str(amr[0]) != "pat" {
+				log.Fatalf("pat oidc: id_token amr = %v, want [pat]", idClaims["amr"])
+			}
+			if _, has := idClaims["sid"]; has {
+				log.Fatalf("pat oidc: id_token carries sid %v", idClaims["sid"])
+			}
+			if tok.RefreshToken == "" {
+				log.Fatalf("pat oidc: no refresh token despite offline_access")
+			}
+			log.Printf("  PAT id=%d → code → id_token sub=%s amr=[pat], no sid ✓", listed.PAT.ID, idClaims["sub"])
+
+			// A selected_apps token that does not list the RP is refused outright.
+			unlisted := createPAT("smoke-oidc-unlisted", "selected_apps", []string{faClient})
+			if status, _, body := patAuthorize(unlisted.Token); status != http.StatusForbidden || !strings.Contains(body, "access_denied") {
+				log.Fatalf("pat oidc: unlisted selected_apps PAT: want 403 access_denied, got %d — %s", status, firstN(body, 300))
+			}
+			log.Printf("  selected_apps PAT without %s → 403 access_denied ✓", rpClientID)
+
+			// Revoking the token ends a code that was already issued.
+			doomed := createPAT("smoke-oidc-doomed", "all_apps", nil)
+			doomedVerifier, doomedCode := patCode(doomed.Token)
+			revokePAT(doomed.PAT.ID)
+			if err := tokenExpectError(*baseURL, rpClientID, rpSecret, url.Values{
+				"grant_type":    {"authorization_code"},
+				"code":          {doomedCode},
+				"redirect_uri":  {rpRedirectURI},
+				"code_verifier": {doomedVerifier},
+			}, http.StatusBadRequest, "invalid_grant"); err != nil {
+				log.Fatalf("pat oidc: code exchange after PAT revoke: %v", err)
+			}
+			log.Printf("  PAT revoked before exchange → 400 invalid_grant ✓")
+
+			// Revoking the token ends the refresh family it started.
+			refreshed, err := tokenExchange(*baseURL, rpClientID, rpSecret, url.Values{
+				"grant_type":    {"refresh_token"},
+				"refresh_token": {tok.RefreshToken},
+			})
+			if err != nil {
+				log.Fatalf("pat oidc: refresh with live PAT: %v", err)
+			}
+			revokePAT(listed.PAT.ID)
+			if err := tokenExpectError(*baseURL, rpClientID, rpSecret, url.Values{
+				"grant_type":    {"refresh_token"},
+				"refresh_token": {refreshed.RefreshToken},
+			}, http.StatusBadRequest, "invalid_grant"); err != nil {
+				log.Fatalf("pat oidc: refresh after PAT revoke: %v", err)
+			}
+			log.Printf("  refresh worked while PAT live, PAT revoked → 400 invalid_grant ✓")
+		}
 	}
 
 	// =====================================================================
