@@ -46,6 +46,9 @@ type authCode struct {
 	AuthTime            time.Time `json:"auth_time"`
 	AMR                 []string  `json:"amr"`
 	ACR                 string    `json:"acr"`
+	// PATID is the personal access token that requested the code, 0 for a
+	// browser sign-in. The token endpoint ties the grant's lifetime to it.
+	PATID int32 `json:"pat_id,omitempty"`
 }
 
 // codeKey is the KV key under which a live authorization code is stored.

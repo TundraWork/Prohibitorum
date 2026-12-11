@@ -128,12 +128,12 @@ A **Personal Access Token (PAT)** is a user-owned bearer credential that can aut
 
 Each PAT carries one **access level**. When a user creates a token they pick it; the levels include one another in this order:
 
-| Level | At the gateway | Management API (`/api/prohibitorum/*`) |
-|-------|----------------|----------------------------------------|
-| `selected_apps` | only the forward-auth apps chosen on the token | not allowed (`403 pat_api_not_allowed`) |
-| `all_apps` | every forward-auth app the owner is authorized to access | not allowed (`403 pat_api_not_allowed`) |
-| `full` | same as `all_apps` | allowed as the owner; actions that need a fresh sudo fail with `401 sudo_required` |
-| `sudo` | same as `all_apps` | allowed as the owner; every sudo check passes, so it can also create further PATs |
+| Level | At the gateway | OIDC sign-in (`/oauth/authorize`) | Management API (`/api/prohibitorum/*`) |
+|-------|----------------|-----------------------------------|----------------------------------------|
+| `selected_apps` | only the forward-auth apps chosen on the token | only the OIDC apps chosen on the token | not allowed (`403 pat_api_not_allowed`) |
+| `all_apps` | every forward-auth app the owner is authorized to access | every OIDC app the owner is authorized to access | not allowed (`403 pat_api_not_allowed`) |
+| `full` | same as `all_apps` | same as `all_apps` | allowed as the owner; actions that need a fresh sudo fail with `401 sudo_required` |
+| `sudo` | same as `all_apps` | same as `all_apps` | allowed as the owner; every sudo check passes, so it can also create further PATs |
 
 No level grants more than the owner already has. The gateway still applies the protected app's access policy on every request, and the management API still applies the owner's role and app-manager assignments. Apps carry no scope vocabulary and the gateway sends no `Remote-Scopes` header; the protected service decides what an identity may do. Calling the management API with a PAT is described in `api.md`.
 
@@ -164,7 +164,7 @@ protected application; a PAT sent as `Authorization: Bearer <PAT>` is not
 recognised. Strip only `X-Prohibitorum-PAT` after forward-auth, not
 `Authorization`.
 
-PATs are accepted at the forward-auth verify endpoint and, for `full` and `sudo` levels, at the management API under the same `X-Prohibitorum-PAT` header. They are never accepted at OIDC/SAML endpoints.
+PATs are accepted at the forward-auth verify endpoint, at `/oauth/authorize` to sign in to OIDC applications (see "Signing in with a PAT" in `integration.md`), and, for `full` and `sudo` levels, at the management API, all under the same `X-Prohibitorum-PAT` header. They are never accepted at SAML endpoints.
 
 ### Authoritative identity headers
 
@@ -197,7 +197,7 @@ Two requirements:
 
 1. **`authResponseHeaders` for all four `Remote-*` headers** — ensures the gateway's verified values reach the upstream service (see example above).
 
-2. **An explicit `headers` middleware that removes the inbound `X-Prohibitorum-PAT` header** before the request is forwarded upstream. Do NOT rely on `authResponseHeaders` to clear `X-Prohibitorum-PAT` — that behaviour is not guaranteed across Traefik versions. Strip it explicitly on PAT-protected routers. This matters more than the gateway alone suggests: a `full` or `sudo` token that reaches the gateway also works on the management API, so an upstream that receives it unstripped holds a credential that can act as the owner everywhere, and with `sudo` can change how the owner signs in.
+2. **An explicit `headers` middleware that removes the inbound `X-Prohibitorum-PAT` header** before the request is forwarded upstream. Do NOT rely on `authResponseHeaders` to clear `X-Prohibitorum-PAT` — that behaviour is not guaranteed across Traefik versions. Strip it explicitly on PAT-protected routers. This matters more than the gateway alone suggests: a `full` or `sudo` token that reaches the gateway also works on the management API, so an upstream that receives it unstripped holds a credential that can act as the owner everywhere, and with `sudo` can change how the owner signs in. Any token can also sign in to every OIDC application the owner can use (or, for `selected_apps`, the ones listed on it), so the upstream could use it to sign in as the owner elsewhere.
 
 **Unlisted `Remote-*` headers.** The gateway emits only the four headers above; it never sends `Remote-Scopes`. Traefik replaces a listed header with the gateway's value, but does not remove a client-sent header that is not listed, so a client can send its own `Remote-Scopes` (or any other unlisted `Remote-*` header) to the upstream. If any upstream reads such a header, strip it: use `authResponseHeadersRegex: "^Remote-"` instead of `authResponseHeaders` (Traefik removes every matching request header before copying the gateway's values), or add `Remote-Scopes: ""` to the `strip-prohibitorum-pat` headers middleware below. Then change the upstream to stop reading it.
 

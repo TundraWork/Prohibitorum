@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -44,6 +45,19 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	prompt := q.Get("prompt")
 	codeChallenge := q.Get("code_challenge")
 	codeChallengeMethod := q.Get("code_challenge_method")
+
+	// PAT mode: the token alone names the account and no browser state is read
+	// or written. The token is checked before the client so a bad credential is
+	// always answered the same way.
+	var patPrin *patPrincipal
+	if authorizeUsesPAT(r) {
+		prin, ok := p.authenticateAuthorizePAT(w, r)
+		if !ok {
+			return
+		}
+		patPrin = &prin
+		r = r.WithContext(audit.WithPATActor(r.Context(), prin.Token.ID))
+	}
 
 	// (2) Load + validate the client. Unknown/disabled collapses to the
 	// errInvalidClient sentinel → a generic DIRECT 400 (so we neither redirect
@@ -137,63 +151,83 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		redirectError(w, r, redirectURI, errCodeInvalidRequest, "prompt none must not be combined with other values", state, p.cfg.OIDC.Issuer)
 		return
 	}
+	// A PAT can never complete an interactive step, so its requests answer as
+	// prompt=none does: with an error to the RP instead of a page.
+	nonInteractive := wantNone || patPrin != nil
 
 	// (4) Fix the account (design 5.3). Every step after this acts on the
 	// chosen account's session: access policy, re-auth, consent and the code,
 	// whose SessionID becomes the ID token's sid. An id_token_hint that fails
 	// verification is not an error here; it just names no account.
-	var hintClaims map[string]any
-	if hint := q.Get("id_token_hint"); hint != "" {
-		hintClaims, _ = p.verifyIDTokenHint(r.Context(), hint)
-	}
-	resolved := p.resolveAccount(r, accountRequest{
-		kind:          authn.ChooserKindOIDC,
-		app:           client.ClientID,
-		choice:        q.Get(authn.AccountChoiceParam),
-		hint:          hintClaims,
-		loginHint:     q.Get("login_hint"),
-		selectAccount: slices.Contains(prompts, "select_account"),
-		hintBinds:     true,
-	})
-	// A silent request with a hint gets an answer only for an account it
-	// could have been given anyway: a hint naming an account that is not
-	// signed in here, or (below) one that may not use this client or has
-	// not consented to it, all answer login_required. Otherwise prompt=none
-	// would tell the relying party which accounts are signed in here.
-	if wantNone && resolved.hintMissed {
-		redirectError(w, r, redirectURI, errCodeLoginRequired, "authentication required", state, p.cfg.OIDC.Issuer)
-		return
-	}
-	hintedSilently := wantNone && resolved.viaHint
-	switch resolved.outcome {
-	case accountNeedsLogin:
-		if wantNone {
+	var (
+		accountID      int32
+		account        *db.Account
+		sessionID      string
+		hintedSilently bool
+	)
+	if patPrin != nil {
+		if code, desc := p.patIdentityMismatch(r, patPrin.Account, prompts); code != "" {
+			redirectError(w, r, redirectURI, code, desc, state, p.cfg.OIDC.Issuer)
+			return
+		}
+		accountID = patPrin.Account.ID
+		account = &patPrin.Account
+	} else {
+		var hintClaims map[string]any
+		if hint := q.Get("id_token_hint"); hint != "" {
+			hintClaims, _ = p.verifyIDTokenHint(r.Context(), hint)
+		}
+		resolved := p.resolveAccount(r, accountRequest{
+			kind:          authn.ChooserKindOIDC,
+			app:           client.ClientID,
+			choice:        q.Get(authn.AccountChoiceParam),
+			hint:          hintClaims,
+			loginHint:     q.Get("login_hint"),
+			selectAccount: slices.Contains(prompts, "select_account"),
+			hintBinds:     true,
+		})
+		// A silent request with a hint gets an answer only for an account it
+		// could have been given anyway: a hint naming an account that is not
+		// signed in here, or (below) one that may not use this client or has
+		// not consented to it, all answer login_required. Otherwise prompt=none
+		// would tell the relying party which accounts are signed in here.
+		if wantNone && resolved.hintMissed {
 			redirectError(w, r, redirectURI, errCodeLoginRequired, "authentication required", state, p.cfg.OIDC.Issuer)
 			return
 		}
-		// Not an RP redirect: the login page returns to this exact URL.
-		http.Redirect(w, r, p.loginURL(p.cfg.OIDC.Issuer+r.URL.RequestURI(), resolved.prefill), http.StatusFound)
-		return
-	case accountNeedsChoice:
-		if wantNone {
-			redirectError(w, r, redirectURI, errCodeAccountSelectionRequired, "several accounts are signed in", state, p.cfg.OIDC.Issuer)
+		hintedSilently = wantNone && resolved.viaHint
+		switch resolved.outcome {
+		case accountNeedsLogin:
+			if wantNone {
+				redirectError(w, r, redirectURI, errCodeLoginRequired, "authentication required", state, p.cfg.OIDC.Issuer)
+				return
+			}
+			// Not an RP redirect: the login page returns to this exact URL.
+			http.Redirect(w, r, p.loginURL(p.cfg.OIDC.Issuer+r.URL.RequestURI(), resolved.prefill), http.StatusFound)
+			return
+		case accountNeedsChoice:
+			if wantNone {
+				redirectError(w, r, redirectURI, errCodeAccountSelectionRequired, "several accounts are signed in", state, p.cfg.OIDC.Issuer)
+				return
+			}
+			if err := p.redirectToChooser(w, r, authn.ChooserKindOIDC, client.ClientID, resolved.prefill); err != nil {
+				redirectError(w, r, redirectURI, errCodeServerError, "could not start account selection", state, p.cfg.OIDC.Issuer)
+			}
 			return
 		}
-		if err := p.redirectToChooser(w, r, authn.ChooserKindOIDC, client.ClientID, resolved.prefill); err != nil {
-			redirectError(w, r, redirectURI, errCodeServerError, "could not start account selection", state, p.cfg.OIDC.Issuer)
-		}
-		return
+		accountID = resolved.sess.Data.AccountID
+		account = resolved.sess.Account
+		sessionID = resolved.sess.Data.SessionID
 	}
-	sess := resolved.sess
 
 	// The maintenance gate in front of this handler only sees the default
 	// account; the account chosen here may be another one.
-	if sess.Account != nil && p.maintenanceDenies(r.Context(), *sess.Account) {
-		if wantNone {
+	if account != nil && p.maintenanceDenies(r.Context(), *account) {
+		if nonInteractive {
 			redirectError(w, r, redirectURI, errCodeTemporarilyUnavailable, "service under maintenance", state, p.cfg.OIDC.Issuer)
 			return
 		}
-		http.Redirect(w, r, p.withAccountRef(r, p.cfg.OIDC.Issuer+"/", sess.Data.AccountID), http.StatusFound)
+		http.Redirect(w, r, p.withAccountRef(r, p.cfg.OIDC.Issuer+"/", accountID), http.StatusFound)
 		return
 	}
 
@@ -203,7 +237,14 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// Placed immediately after the session/disabled gate and BEFORE any
 	// prompt/re-auth/consent handling so an unauthorized user never reaches those
 	// flows. Fail CLOSED: a predicate error denies (surfaced as server_error).
-	decision, accessErr := p.evaluateOIDCAccess(r.Context(), sess.Data.AccountID, clientID)
+	if patPrin != nil {
+		granted, gerr := p.patGrantsClient(r.Context(), patPrin.Token, clientID)
+		if gerr != nil || !granted { // a failed lookup fails closed
+			p.patGrantDenied(w, r, *patPrin, clientID)
+			return
+		}
+	}
+	decision, accessErr := p.evaluateOIDCAccess(r.Context(), accountID, clientID)
 	if accessErr != nil || !decision.Allowed {
 		if accessErr != nil {
 			// Fail closed, but surface as server_error (not access_denied): we
@@ -215,18 +256,27 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 			redirectError(w, r, redirectURI, errCodeLoginRequired, "authentication required", state, p.cfg.OIDC.Issuer)
 			return
 		}
-		acctID := sess.Data.AccountID
+		acctID := accountID
+		denyDetail := map[string]any{
+			"reason":    appAccessAuditReason(decision.Source),
+			"client_id": clientID,
+		}
+		if patPrin != nil {
+			denyDetail["principal_kind"] = "pat"
+			denyDetail["pat_id"] = patPrin.Token.ID
+		}
 		audit.RecordOrLog(r.Context(), p.audit, audit.Record{
 			AccountID: &acctID,
 			Factor:    audit.FactorOIDCClient,
 			Event:     audit.EventAccessDenied,
 			IP:        audit.ParseIPOrNil(p.auditIP(r)),
 			UserAgent: r.UserAgent(),
-			Detail: map[string]any{
-				"reason":    appAccessAuditReason(decision.Source),
-				"client_id": clientID,
-			},
+			Detail:    denyDetail,
 		})
+		if patPrin != nil {
+			writeOIDCError(w, r, http.StatusForbidden, errCodeAccessDenied, "the account may not use this application")
+			return
+		}
 		p.appAccessDenied(w, r, redirectURI, client.DisplayName, state, r.URL.RequestURI(), wantNone, acctID)
 		return
 	}
@@ -239,10 +289,21 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// Snapshot the session NOW — moved ahead of the consent check and the
 	// rate limit (steps 5/6) so auth_time is available for the re-auth demand
 	// evaluation below. A deliberate ordering change.
-	row, err := p.queries.GetSession(r.Context(), sess.Data.SessionID)
-	if err != nil {
-		redirectError(w, r, redirectURI, errCodeServerError, "could not load session", state, p.cfg.OIDC.Issuer)
-		return
+	var (
+		authTime time.Time
+		amr      []string
+		acr      string
+	)
+	if patPrin != nil {
+		authTime = patPrin.Token.CreatedAt.Time
+		amr = []string{"pat"}
+	} else {
+		row, err := p.queries.GetSession(r.Context(), sessionID)
+		if err != nil {
+			redirectError(w, r, redirectURI, errCodeServerError, "could not load session", state, p.cfg.OIDC.Issuer)
+			return
+		}
+		authTime, amr, acr = row.AuthTime.Time, row.Amr, row.Acr.String
 	}
 
 	demand := wantLogin
@@ -252,15 +313,20 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 			redirectError(w, r, redirectURI, errCodeInvalidRequest, "invalid max_age", state, p.cfg.OIDC.Issuer)
 			return
 		}
-		if time.Since(row.AuthTime.Time) > time.Duration(maxAge)*time.Second {
+		if time.Since(authTime) > time.Duration(maxAge)*time.Second {
 			demand = true
 		}
 	}
 	if demand {
+		// A token cannot satisfy a re-authentication demand, nor start one.
+		if patPrin != nil {
+			redirectError(w, r, redirectURI, errCodeLoginRequired, "re-authentication required", state, p.cfg.OIDC.Issuer)
+			return
+		}
 		reauthNonce := q.Get("reauth")
 		satisfied := false
 		if reauthNonce != "" {
-			ok, cerr := authn.ConsumeReauth(r.Context(), p.kv, "oidc:reauth:", reauthNonce, sess.Data.AccountID, row.AuthTime.Time)
+			ok, cerr := authn.ConsumeReauth(r.Context(), p.kv, "oidc:reauth:", reauthNonce, accountID, authTime)
 			if cerr != nil {
 				redirectError(w, r, redirectURI, errCodeServerError, "reauth check failed", state, p.cfg.OIDC.Issuer)
 				return
@@ -268,11 +334,11 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 			satisfied = ok
 		}
 		if !satisfied {
-			if wantNone {
+			if nonInteractive {
 				redirectError(w, r, redirectURI, errCodeLoginRequired, "re-authentication required", state, p.cfg.OIDC.Issuer)
 				return
 			}
-			renonce, derr := authn.DemandReauth(r.Context(), p.kv, "oidc:reauth:", sess.Data.AccountID)
+			renonce, derr := authn.DemandReauth(r.Context(), p.kv, "oidc:reauth:", accountID)
 			if derr != nil {
 				redirectError(w, r, redirectURI, errCodeServerError, "could not start re-auth", state, p.cfg.OIDC.Issuer)
 				return
@@ -287,8 +353,8 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 			// the URL keeps account_choice, so the same account is used
 			// when the reader comes back.
 			username := ""
-			if sess.Account != nil {
-				username = sess.Account.Username
+			if account != nil {
+				username = account.Username
 			}
 			http.Redirect(w, r, p.loginURL(ret, username), http.StatusFound)
 			return
@@ -299,9 +365,13 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// a stored grant covering every requested scope satisfies consent — unless the
 	// RP forced re-consent with prompt=consent. When consent is needed we mint a
 	// single-use ticket and bounce to /consent (or, for prompt=none, error to RP).
+	if patPrin != nil && !client.RequireConsent && slices.Contains(prompts, "consent") {
+		redirectError(w, r, redirectURI, errCodeConsentRequired, "user consent is required", state, p.cfg.OIDC.Issuer)
+		return
+	}
 	if client.RequireConsent {
 		granted, gerr := p.queries.GetConsent(r.Context(), db.GetConsentParams{
-			AccountID: sess.Data.AccountID,
+			AccountID: accountID,
 			ClientID:  client.ClientID,
 		})
 		if gerr != nil && !errors.Is(gerr, pgx.ErrNoRows) {
@@ -320,12 +390,12 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 				redirectError(w, r, redirectURI, errCodeLoginRequired, "authentication required", state, p.cfg.OIDC.Issuer)
 				return
 			}
-			if wantNone {
+			if nonInteractive {
 				redirectError(w, r, redirectURI, errCodeConsentRequired, "user consent is required", state, p.cfg.OIDC.Issuer)
 				return
 			}
 			nonce, derr := authn.DemandConsent(r.Context(), p.kv, authn.ConsentTicket{
-				AccountID:   sess.Data.AccountID,
+				AccountID:   accountID,
 				ClientID:    client.ClientID,
 				Scopes:      scopes,
 				RedirectURI: redirectURI,
@@ -352,14 +422,14 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 			}
 			consentURL := p.cfg.OIDC.Issuer + "/consent?ticket=" + url.QueryEscape(nonce) +
 				"&return_to=" + url.QueryEscape(returnTo)
-			http.Redirect(w, r, p.withAccountRef(r, consentURL, sess.Data.AccountID), http.StatusFound)
+			http.Redirect(w, r, p.withAccountRef(r, consentURL, accountID), http.StatusFound)
 			return
 		}
 	}
 
 	// (6) Per-account rate limit. The user is authenticated, so a direct 429 is
 	// appropriate (no point redirecting an over-limit caller to the RP).
-	rlKey := "oidc:authorize:acct:" + strconv.Itoa(int(sess.Data.AccountID))
+	rlKey := "oidc:authorize:acct:" + strconv.Itoa(int(accountID))
 	if !p.rl.Allow(rlKey, authorizeRateMax, authorizeRateWindow) {
 		if ra := p.rl.RetryAfter(rlKey); ra > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(int(ra.Seconds())+1))
@@ -368,20 +438,23 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// (8) Build the authorization-code state. row (the GetSession snapshot) was
-	// fetched in step (5a) and carries the authentication context.
+	// (8) Build the authorization-code state from the authentication context
+	// fixed in step (5a).
 	ac := authCode{
 		ClientID:            clientID,
-		AccountID:           sess.Data.AccountID,
-		SessionID:           sess.Data.SessionID,
+		AccountID:           accountID,
+		SessionID:           sessionID,
 		RedirectURI:         redirectURI,
 		Scope:               scopes,
 		Nonce:               nonce,
 		CodeChallenge:       codeChallenge,
 		CodeChallengeMethod: codeChallengeMethod,
-		AuthTime:            row.AuthTime.Time,
-		AMR:                 row.Amr,
-		ACR:                 row.Acr.String,
+		AuthTime:            authTime,
+		AMR:                 amr,
+		ACR:                 acr,
+	}
+	if patPrin != nil {
+		ac.PATID = patPrin.Token.ID
 	}
 
 	// (9) Mint the single-use code into KV.
@@ -392,18 +465,22 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// (11) Audit the successful authorization. Best-effort.
-	accountID := sess.Data.AccountID
+	useDetail := map[string]any{
+		"reason":    "authorize",
+		"client_id": clientID,
+		"scope":     scopes,
+	}
+	if patPrin != nil {
+		useDetail["pat_id"] = patPrin.Token.ID
+		_ = p.queries.TouchPATLastUsed(context.WithoutCancel(r.Context()), patPrin.Token.ID)
+	}
 	audit.RecordOrLog(r.Context(), p.audit, audit.Record{
 		AccountID: &accountID,
 		Factor:    audit.FactorOIDCClient,
 		Event:     audit.EventUse,
 		IP:        audit.ParseIPOrNil(p.auditIP(r)),
 		UserAgent: r.UserAgent(),
-		Detail: map[string]any{
-			"reason":    "authorize",
-			"client_id": clientID,
-			"scope":     scopes,
-		},
+		Detail:    useDetail,
 	})
 
 	// (10) Success redirect back to the RP with code + state + iss (RFC 9207).

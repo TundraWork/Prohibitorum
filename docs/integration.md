@@ -191,6 +191,36 @@ A browser can be signed in to several Prohibitorum accounts at once. When it is,
 
 The tokens are issued for the account the user picked, and the ID token's `sid` is that account's session. The exact order is in [api.md](api.md#which-account-a-protocol-flow-uses).
 
+### Signing in with a PAT (automation clients)
+
+A client with no browser can sign in as a user by sending that user's [Personal Access Token](forward-auth.md#3-personal-access-tokens) to `/oauth/authorize`. The query is the same as for a browser; the token goes in a header:
+
+```
+GET https://auth.example.com/oauth/authorize?response_type=code&client_id=…&redirect_uri=…&scope=openid&state=…&code_challenge=…&code_challenge_method=S256
+X-Prohibitorum-PAT: prohibitorum_pat_…
+```
+
+On success the answer is the usual `302` to the `redirect_uri` with `code`, `state` and `iss`, and the code is redeemed at `/oauth/token` as always. The header selects PAT mode even when it is empty. In that mode browser cookies are ignored and no cookie or Prohibitorum session is created.
+
+A token can only sign in without interaction. It never reaches the login, account chooser or consent pages, so anything that would need one is returned to the application as an error. Errors before the `redirect_uri` is validated, and token failures, are returned directly:
+
+| Situation | Answer |
+|-----------|--------|
+| Malformed header, unknown, revoked or expired token, missing or disabled owner | `401 invalid_token` with `WWW-Authenticate: Bearer error="invalid_token"` |
+| Database error while looking up the token or its owner | `503 temporarily_unavailable` |
+| Unknown or disabled client, missing or unregistered `redirect_uri` | Same as the browser flow (Prohibitorum's error page) |
+| `selected_apps` token that does not list the application, or the owner may not use it | `403 access_denied` |
+| Rate limit per account | `429 server_error` |
+| `prompt=login`, or `max_age` smaller than the token's age | redirect with `login_required` |
+| `login_hint` or `id_token_hint` naming another account | redirect with `login_required` |
+| `prompt=select_account` | redirect with `account_selection_required` |
+| `prompt=consent`, or the client requires consent the owner has not given for every scope | redirect with `consent_required` |
+| Maintenance mode refuses the owner | redirect with `temporarily_unavailable` |
+
+The tokens carry the owner as `sub`, `amr` `["pat"]` and `auth_time` set to the token's creation time. There is no `acr` and no `sid`, because no session exists. Revoking or expiring the token, or removing the application from a `selected_apps` token, ends the grant: the code or refresh token it produced is refused with `invalid_grant`.
+
+Access policy has no exception for tokens: a PAT cannot sign in to an application its owner cannot use. Prefer a `selected_apps` token with an expiry, and list only the applications the automation needs. This matters most for an application where signing in grants administrator rights, since the token then amounts to an administrator credential.
+
 ### PKCE policy: S256 only
 
 Public clients (no secret) always require PKCE, and PKCE is **S256-only** everywhere. A confidential client requires PKCE too by default, but an operator may relax it per client (`require_pkce = false` / `--require-pkce=false`); a relaxed client may authorize without a `code_challenge`. `code_challenge_method=plain` is rejected with `invalid_request` (a DB-level CHECK enforces it, per OAuth 2.1 / RFC 9700). Always send `code_challenge_method=S256`.
