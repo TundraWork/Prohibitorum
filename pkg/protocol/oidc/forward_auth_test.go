@@ -129,7 +129,8 @@ type fakeFAQueries struct {
 	patLookups int
 	patTouches int
 	// patGrants lists "patID/clientID" pairs PATGrantsApp reports as granted.
-	patGrants map[string]bool
+	patGrants   map[string]bool
+	patGrantErr error
 	// primaryEmail / primaryErr drive GetAccountPrimaryEmail.
 	primaryEmail *string
 	primaryErr   error
@@ -176,6 +177,9 @@ func (f *fakeFAQueries) GetPATByTokenHash(_ context.Context, _ []byte) (db.Perso
 }
 
 func (f *fakeFAQueries) PATGrantsApp(_ context.Context, arg db.PATGrantsAppParams) (bool, error) {
+	if f.patGrantErr != nil {
+		return false, f.patGrantErr
+	}
 	return f.patGrants[fmt.Sprintf("%d/%s", arg.PatID, arg.ClientID)], nil
 }
 
@@ -1416,6 +1420,27 @@ func TestForwardAuthVerify_PAT_NotGrantedApp_403(t *testing.T) {
 	p.HandleForwardAuthVerify(rec, faPATRequest("app.acme.io", "prohibitorum_pat_x", nil))
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("want 403, got %d", rec.Code)
+	}
+}
+
+// A failed grant lookup is not a refusal: answer 503 and audit nothing.
+func TestForwardAuthVerify_PAT_GrantLookupFailure_503(t *testing.T) {
+	q := &fakeFAQueries{
+		faClient: db.GetForwardAuthClientByHostRow{ClientID: "svc"}, authorized: true,
+		acct:        db.Account{ID: 42, Username: "alice"},
+		pat:         db.PersonalAccessToken{ID: 7, AccountID: 42, Access: "selected_apps"},
+		patGrantErr: context.DeadlineExceeded,
+	}
+	p, _, ra := newFAProviderAudit(q)
+	rec := httptest.NewRecorder()
+	p.HandleForwardAuthVerify(rec, faPATRequest("app.acme.io", "prohibitorum_pat_x", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("want 503, got %d", rec.Code)
+	}
+	for _, r := range ra.records {
+		if r.Detail["reason"] == "pat_app_not_granted" {
+			t.Errorf("unexpected pat_app_not_granted audit record")
+		}
 	}
 }
 

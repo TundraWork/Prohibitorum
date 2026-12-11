@@ -145,7 +145,7 @@ When `GET /api/prohibitorum/forward-auth/verify` receives an `X-Prohibitorum-PAT
 |---------|------|---------|
 | Valid token, owner allowed | `200` | Identity headers emitted; Traefik forwards request upstream. |
 | Invalid, expired, or revoked token; disabled owner | `401` | Token authentication failed. |
-| Token lookup unavailable (database error) | `503` | Retry later; the token was not judged. |
+| Token or grant lookup unavailable (database error) | `503` | Retry later; the token was not judged. |
 | Valid token, owner not authorized for this app | `403` | PAT does not grant access to this app, or RBAC denied. |
 
 No `X-Prohibitorum-PAT` header present → the browser flow: valid cookie → `200`, no/expired cookie → `302` into the login flow.

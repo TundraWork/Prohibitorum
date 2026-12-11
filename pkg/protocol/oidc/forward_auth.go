@@ -666,7 +666,13 @@ func (p *Provider) verifyForwardAuthPAT(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "service under maintenance", http.StatusServiceUnavailable)
 		return
 	}
-	if granted, gerr := p.patGrantsClient(ctx, row, client.ClientID); gerr != nil || !granted {
+	granted, gerr := p.patGrantsClient(ctx, row, client.ClientID)
+	if gerr != nil {
+		// A database failure says nothing about the grant; refuse without auditing a denial.
+		http.Error(w, "token lookup unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !granted {
 		acctID := acct.ID
 		audit.RecordOrLog(ctx, p.audit, audit.Record{
 			AccountID: &acctID,
@@ -674,7 +680,7 @@ func (p *Provider) verifyForwardAuthPAT(w http.ResponseWriter, r *http.Request, 
 			Event:     audit.EventFail,
 			Detail:    map[string]any{"reason": "pat_app_not_granted", "client_id": client.ClientID},
 		})
-		http.Error(w, "forbidden", http.StatusForbidden) // PAT not granted for this app (or lookup failed: fail closed)
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	decision, accessErr := p.evaluateOIDCAccess(ctx, acct.ID, client.ClientID)
