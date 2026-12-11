@@ -6449,7 +6449,6 @@ func main() {
 
 		step(fmt.Sprintf("pat %d/%d — OIDC sign-in with a PAT: code → tokens (amr=pat, no sid), unlisted app → 403, revoked PAT ends code exchange and refresh", 9, nPAT))
 		{
-			dsn := os.Getenv("PROHIBITORUM_DATABASE_URL")
 			// patAuthorize presents only the PAT header on /oauth/authorize, with
 			// no cookie jar, and does not follow the redirect.
 			patAuthorize := func(token string) (int, string, string) {
@@ -6517,15 +6516,6 @@ func main() {
 					log.Fatalf("pat oidc: revoke PAT %d: want 204, got %d", id, resp.StatusCode)
 				}
 			}
-			// grantRP lists the RP on a selected_apps token directly in the
-			// database, then checks the row landed.
-			grantRP := func(id int32) {
-				rows, err := dbScalar(dsn, fmt.Sprintf("INSERT INTO personal_access_token_app (pat_id, client_id) VALUES (%d, '%s') RETURNING pat_id", id, rpClientID))
-				if err != nil || len(rows) != 1 {
-					log.Fatalf("pat oidc: list %s on PAT %d: %v (%v)", rpClientID, id, rows, err)
-				}
-			}
-
 			var adminAccount struct {
 				OIDCSubject string `json:"oidcSubject"`
 			}
@@ -6533,8 +6523,7 @@ func main() {
 				log.Fatalf("pat oidc: GET account: %v", err)
 			}
 
-			listed := createPAT("smoke-oidc-listed", "selected_apps", []string{faClient})
-			grantRP(listed.PAT.ID)
+			listed := createPAT("smoke-oidc-listed", "selected_apps", []string{rpClientID})
 			verifier, code := patCode(listed.Token)
 			tok, err := exchange(verifier, code)
 			if err != nil {
