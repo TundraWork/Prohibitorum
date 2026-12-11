@@ -106,9 +106,9 @@ func (p *Provider) patIdentityMismatch(r *http.Request, owner db.Account, prompt
 	return "", ""
 }
 
-// patGrantDenied audits and writes the direct 403 for a token that may not
-// sign in to clientID.
-func (p *Provider) patGrantDenied(w http.ResponseWriter, r *http.Request, prin patPrincipal, clientID string) {
+// patDenied audits and writes the direct 403 for a token that may not sign in
+// to clientID, for the given audit reason.
+func (p *Provider) patDenied(w http.ResponseWriter, r *http.Request, prin patPrincipal, clientID, reason, desc string) {
 	acctID := prin.Account.ID
 	audit.RecordOrLog(r.Context(), p.audit, audit.Record{
 		AccountID: &acctID,
@@ -116,7 +116,7 @@ func (p *Provider) patGrantDenied(w http.ResponseWriter, r *http.Request, prin p
 		Event:     audit.EventFail,
 		IP:        audit.ParseIPOrNil(p.auditIP(r)),
 		UserAgent: r.UserAgent(),
-		Detail:    map[string]any{"reason": "pat_app_not_granted", "client_id": clientID, "pat_id": prin.Token.ID},
+		Detail:    map[string]any{"reason": reason, "client_id": clientID, "pat_id": prin.Token.ID},
 	})
-	writeOIDCError(w, r, http.StatusForbidden, errCodeAccessDenied, "the token is not allowed to sign in to this application")
+	writeOIDCError(w, r, http.StatusForbidden, errCodeAccessDenied, desc)
 }

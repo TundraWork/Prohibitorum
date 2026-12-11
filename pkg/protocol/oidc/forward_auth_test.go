@@ -647,6 +647,65 @@ func TestForwardAuthCallback_Success(t *testing.T) {
 	}
 }
 
+// A code issued to a personal access token is bound to that token; the gateway
+// session it would mint is not, so the callback refuses it.
+func TestForwardAuthCallback_RefusesPATCode(t *testing.T) {
+	ctx := context.Background()
+	p, store := newFAProvider(&fakeFAQueries{})
+	spy := &faSessionSpy{Store: store}
+	p.kv = spy
+	store = spy
+	p.cfg.ForwardAuth.SessionTTL = time.Hour
+
+	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+	stateID, err := mintFAState(ctx, store, faState{
+		OriginalURL: "https://app.acme.io/foo",
+		ClientID:    "svc",
+		Verifier:    verifier,
+	}, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("mintFAState: %v", err)
+	}
+	code, err := mintCode(ctx, store, authCode{
+		ClientID:            "svc",
+		AccountID:           42,
+		PATID:               91,
+		RedirectURI:         "https://app.acme.io" + ForwardAuthPathPrefix + "/callback",
+		CodeChallenge:       pkceChallengeS256(verifier),
+		CodeChallengeMethod: "S256",
+	}, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("mintCode: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	p.HandleForwardAuthCallback(rec, newFACallbackRequest("https", "app.acme.io", code, stateID))
+
+	loc, _ := rec.Result().Location()
+	if rec.Code != http.StatusFound || loc == nil || !strings.Contains(loc.Path, "/error") {
+		t.Fatalf("want a redirect to the error page, got %d %v", rec.Code, loc)
+	}
+	if rec.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("a refused code set a cookie: %q", rec.Header().Get("Set-Cookie"))
+	}
+	if len(spy.sessions) != 0 {
+		t.Fatalf("a forward-auth session was minted: %v", spy.sessions)
+	}
+}
+
+// faSessionSpy records the forward-auth sessions written through it.
+type faSessionSpy struct {
+	kv.Store
+	sessions []string
+}
+
+func (s *faSessionSpy) SetEx(ctx context.Context, key, value string, ttl time.Duration) error {
+	if strings.HasPrefix(key, faSessionKey("")) {
+		s.sessions = append(s.sessions, key)
+	}
+	return s.Store.SetEx(ctx, key, value, ttl)
+}
+
 // TestForwardAuthCallback_OffHostOriginalURL_RedirectsToHostRoot covers a state
 // whose address leaves the callback's host (one minted before verify rebuilt
 // it): the login completes and the browser lands on the host's root instead.

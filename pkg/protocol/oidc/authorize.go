@@ -85,6 +85,13 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A PAT already passes the forward-auth gateway by header, and a code
+	// issued to it must not become a gateway session.
+	if patPrin != nil && client.ForwardAuthEnabled {
+		p.patDenied(w, r, *patPrin, clientID, "pat_forward_auth_client", "a forward-auth application takes the token at the gateway, not through sign-in")
+		return
+	}
+
 	// (3) redirect_uri is now trusted — every further error goes back to the RP
 	// via redirectError.
 	if responseType != "code" {
@@ -240,8 +247,14 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// flows. Fail CLOSED: a predicate error denies (surfaced as server_error).
 	if patPrin != nil {
 		granted, gerr := p.patGrantsClient(r.Context(), patPrin.Token, clientID)
-		if gerr != nil || !granted { // a failed lookup fails closed
-			p.patGrantDenied(w, r, *patPrin, clientID)
+		if gerr != nil {
+			// The lookup failing says nothing about the grant: refuse, but as
+			// unavailable rather than as a denial.
+			writeOIDCError(w, r, http.StatusServiceUnavailable, errCodeTemporarilyUnavailable, "token grant lookup unavailable")
+			return
+		}
+		if !granted {
+			p.patDenied(w, r, *patPrin, clientID, "pat_app_not_granted", "the token is not allowed to sign in to this application")
 			return
 		}
 	}

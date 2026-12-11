@@ -287,13 +287,43 @@ func TestAuthorizePAT_AppNotGranted(t *testing.T) {
 		h := newPATHarness(t)
 		h.q.token.Access = string(pat.AccessSelectedApps)
 		h.q.grantsErr = context.DeadlineExceeded
-		h.wantDirect(t, h.do(baseParams()), http.StatusForbidden, "access_denied")
+		h.wantDirect(t, h.do(baseParams()), http.StatusServiceUnavailable, "temporarily_unavailable")
+		for _, r := range h.audit.records {
+			if r.Detail["reason"] == "pat_app_not_granted" {
+				t.Fatalf("a failed lookup was audited as a refused grant: %+v", r)
+			}
+		}
 	})
 	t.Run("policy denies all_apps", func(t *testing.T) {
 		h := newPATHarness(t)
 		h.q.denied = true
 		h.wantDirect(t, h.do(baseParams()), http.StatusForbidden, "access_denied")
 	})
+	t.Run("policy denies an admin owner", func(t *testing.T) {
+		h := newPATHarness(t)
+		h.q.denied = true
+		h.q.account.Role = "admin"
+		h.wantDirect(t, h.do(baseParams()), http.StatusForbidden, "access_denied")
+	})
+}
+
+func TestAuthorizePAT_RefusesForwardAuthClient(t *testing.T) {
+	h := newPATHarness(t)
+	h.q.client.ForwardAuthEnabled = true
+	rec := h.do(baseParams())
+	h.wantDirect(t, rec, http.StatusForbidden, "access_denied")
+	var found bool
+	for _, r := range h.audit.records {
+		if r.Factor == audit.FactorPAT && r.Detail["reason"] == "pat_forward_auth_client" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no pat_forward_auth_client record: %+v", h.audit.records)
+	}
+	// The same token still signs in to an ordinary OIDC client.
+	h.q.client.ForwardAuthEnabled = false
+	h.code(t, h.do(baseParams()))
 }
 
 func TestAuthorizePAT_NeverRedirectsToProhibitorumPages(t *testing.T) {

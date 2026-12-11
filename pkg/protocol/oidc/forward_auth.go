@@ -465,6 +465,17 @@ func (p *Provider) HandleForwardAuthCallback(w http.ResponseWriter, r *http.Requ
 		p.redirectToErrorPage(w, r, errCodeServerError)
 		return
 	}
+	// A code issued to a personal access token is bound to that token; the
+	// gateway session it would mint is not.
+	if ac.PATID != 0 {
+		audit.RecordOrLog(ctx, p.audit, audit.Record{
+			Factor: audit.FactorOIDCClient,
+			Event:  audit.EventFail,
+			Detail: map[string]any{"reason": "pat_code", "client_id": st.ClientID},
+		})
+		p.redirectToErrorPage(w, r, errCodeServerError)
+		return
+	}
 	expectedRedirect := schemeOf(r) + "://" + hostOf(r) + ForwardAuthPathPrefix + "/callback"
 	if ac.ClientID != st.ClientID || !verifyPKCE(st.Verifier, ac.CodeChallenge) || ac.RedirectURI != expectedRedirect {
 		audit.RecordOrLog(ctx, p.audit, audit.Record{
