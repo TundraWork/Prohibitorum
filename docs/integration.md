@@ -131,7 +131,7 @@ RP ─────────────────────────�
 
 - `sub` is the **stable** account id. Key your local user table on it.
 - `attributes` is an opaque, RP-defined map carried verbatim from `account.attributes`; Prohibitorum does not interpret it.
-- `amr` reflects the factors used: `hwk` (WebAuthn), `pwd`+`otp`+`mfa` (password+TOTP); a federated sign-in carries the upstream's `amr` when it reports one, else `federated`.
+- `amr` reflects the factors used: `hwk` (WebAuthn), `pwd`+`otp`+`mfa` (password+TOTP), `pat` (a personal access token); a federated sign-in carries the upstream's `amr` when it reports one, else `federated`.
 - `auth_time` is the authentication moment; RPs that requested `max_age=N` must verify `now - auth_time <= N`.
 - **Scope-gated claims.** `username` / `displayName` / `role` / `attributes` emit only under the `profile` scope; `email` / `email_verified` only under `email`, and only when the account has a primary address — the primary is always verified, so `email_verified` is `true` whenever the pair is emitted, and both claims are omitted when no primary is set (oauth2-proxy and Grafana need the account to have a primary); `groups` only under `groups`; `identities` only under an `identity:<slug>` scope (below). Each block appears identically at `/oauth/userinfo`. The OP advertises `openid`, `profile`, `email`, `offline_access`, `groups` and one `identity:<slug>` per enabled provider in `scopes_supported`, and **rejects** any OIDC client whose `allowed_scopes` contains anything else, including an `identity:<slug>` for a provider that does not exist.
 ### Linked provider identities: `identity:<slug>`
@@ -209,7 +209,7 @@ A token can only sign in without interaction. It never reaches the login, accoun
 | Malformed header, unknown, revoked or expired token, missing or disabled owner | `401 invalid_token` with `WWW-Authenticate: Bearer error="invalid_token"` |
 | Database error while looking up the token or its owner | `503 temporarily_unavailable` |
 | Unknown or disabled client, missing or unregistered `redirect_uri` | Same as the browser flow (Prohibitorum's error page) |
-| `selected_apps` token that does not list the application, or the owner may not use it | `403 access_denied` |
+| `selected_apps` token that does not list the application, the owner may not use it, or the application is a forward-auth application | `403 access_denied` |
 | Rate limit per account | `429 server_error` |
 | `prompt=login`, or `max_age` smaller than the token's age | redirect with `login_required` |
 | `login_hint` or `id_token_hint` naming another account | redirect with `login_required` |
@@ -217,7 +217,9 @@ A token can only sign in without interaction. It never reaches the login, accoun
 | `prompt=consent`, or the client requires consent the owner has not given for every scope | redirect with `consent_required` |
 | Maintenance mode refuses the owner | redirect with `temporarily_unavailable` |
 
-The tokens carry the owner as `sub`, `amr` `["pat"]` and `auth_time` set to the token's creation time. There is no `acr` and no `sid`, because no session exists. Revoking or expiring the token, or removing the application from a `selected_apps` token, ends the grant: the code or refresh token it produced is refused with `invalid_grant`.
+The tokens carry the owner as `sub`, `amr` `["pat"]` and `auth_time` set to the token's creation time. There is no `acr` and no `sid`, because no session exists. Revoking or expiring the token, or removing the application from a `selected_apps` token, ends the grant: the code or refresh token it produced is refused with `invalid_grant`. Revocation stops new codes, exchanges and refreshes, with two limits: access tokens already issued stay valid until they expire, and the application's own session (its cookie) is not ended.
+
+Forward-auth applications cannot be signed in to this way; the request is answered with `403 access_denied`, because a PAT reaches them by header at the gateway.
 
 Access policy has no exception for tokens: a PAT cannot sign in to an application its owner cannot use. Prefer a `selected_apps` token with an expiry, and list only the applications the automation needs. This matters most for an application where signing in grants administrator rights, since the token then amounts to an administrator credential.
 

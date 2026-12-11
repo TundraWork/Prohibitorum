@@ -135,7 +135,7 @@ Each PAT carries one **access level**. When a user creates a token they pick it;
 | `full` | same as `all_apps` | same as `all_apps` | allowed as the owner; actions that need a fresh sudo fail with `401 sudo_required` |
 | `sudo` | same as `all_apps` | same as `all_apps` | allowed as the owner; every sudo check passes, so it can also create further PATs |
 
-No level grants more than the owner already has. The gateway still applies the protected app's access policy on every request, and the management API still applies the owner's role and app-manager assignments. Apps carry no scope vocabulary and the gateway sends no `Remote-Scopes` header; the protected service decides what an identity may do. Calling the management API with a PAT is described in `api.md`.
+No level grants more than the owner already has. The gateway still applies the protected app's access policy on every request, and the management API still applies the owner's role and app-manager assignments. Apps carry no scope vocabulary and the gateway sends no `Remote-Scopes` header; the protected service decides what an identity may do. Calling the management API with a PAT is described in `api.md`. The gateway's own login refuses a code issued to a PAT, so a token never turns into a gateway cookie session.
 
 ### PAT authentication at the verify endpoint
 

@@ -168,7 +168,7 @@ Known operational caveats:
 | `alg: none` rejected | ✅ | verify resolves keys by `kid` and parses with `[]SignatureAlgorithm{RS256}` only; `alg:none`/wrong-alg reject unit-tested in `jwt_test.go` |
 | ID token claims: signature, `iss`, `aud`, `exp`, `nonce` validated | ✅ | `iss`, `aud`, `sub`, `nonce` validated after JWKS signature verification |
 | ID token `auth_time` claim (OIDC Core §2) | ✅ | sourced from `session.auth_time` |
-| ID token `amr` / `acr` claims | ✅ | `amr` from `session.amr` (WebAuthn → `["hwk"]`). `acr` emitted when present on the session (reserved/sparse today) |
+| ID token `amr` / `acr` claims | ✅ | `amr` from `session.amr` (WebAuthn → `["hwk"]`); `["pat"]` for a personal access token. `acr` emitted when present on the session (reserved/sparse today) |
 | ID token `azp` when `aud` is multi-valued | ✅ | single-client → `aud` single-valued, `azp` not emitted |
 | ID token `at_hash` (defense in depth) | ✅ | left-half SHA-256 of the access token |
 | `sid` claim sourced from `session.id` | ✅ | `/oidc/logout` revokes exactly that `sid`'s session (`/me` → 401) |

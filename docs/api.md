@@ -420,9 +420,9 @@ Gate notation for this section:
 
 ### PAT access levels
 
-A PAT carries exactly one `access` level; each includes the ones before it. No level widens what the owner may do: the gateway still applies the app access policy, and the management API still applies the owner's role and app-manager assignments.
+A PAT carries exactly one `access` level; each includes the ones before it. A PAT can also sign in to the owner's OIDC applications at `/oauth/authorize` under the same app rules as the gateway (see [`integration.md`](integration.md#signing-in-with-a-pat-automation-clients)). No level widens what the owner may do: the gateway and the OIDC sign-in still apply the app access policy, and the management API still applies the owner's role and app-manager assignments.
 
-| `access` | Forward-auth gateway | Management API | Sudo checks |
+| `access` | Forward-auth gateway and OIDC sign-in | Management API | Sudo checks |
 |----------|----------------------|----------------|-------------|
 | `selected_apps` | only the apps listed on the token (others → 403) | `403 pat_api_not_allowed` | — |
 | `all_apps` | every app the owner can use | `403 pat_api_not_allowed` | — |
@@ -439,7 +439,7 @@ Send the raw token in `X-Prohibitorum-PAT: prohibitorum_pat_<43 chars>` (no `Bea
 | `pat_api_not_allowed` | 403 | A `selected_apps` or `all_apps` token calls the management API. |
 | `pat_browser_session_required` | 403 | Any PAT calls a browser-only route (below). |
 
-Public routes and the OIDC/SAML protocol endpoints never see the PAT principal. The maintenance gate treats a non-admin PAT owner like a signed-in non-admin. In the OpenAPI document PAT-capable operations list both the `prohibitorumSession` and `prohibitorumPAT` security schemes; browser-only ones list only the session.
+Public routes and the SAML protocol endpoints never see the PAT principal. Among the OIDC endpoints only `/oauth/authorize` accepts the header, as described in [`integration.md`](integration.md#signing-in-with-a-pat-automation-clients). The maintenance gate treats a non-admin PAT owner like a signed-in non-admin. In the OpenAPI document PAT-capable operations list both the `prohibitorumSession` and `prohibitorumPAT` security schemes; browser-only ones list only the session.
 
 **Browser-only routes** (they depend on the browser session or issue browser credentials): `/me/sudo/methods`, `/me/sudo/begin`, `/me/sudo/complete`; `/me/credentials/register/begin|complete`; `/consent` and `/saml-consent` (GET and POST); `/me/identities/link/{slug}/begin` (POST, body `{"returnTo"}`, answers `{"redirect"}`) and `/me/identities/link/{slug}/callback`; `/require-identity/{ticket}`; `/identity-providers/{slug}/tests`, `/tests/{id}`, `/tests/{id}/complete`; `/identity-providers/{slug}/operator-session/start|verify|validate`; `/me/devices/pair/lookup|approve|cancel`; `/me/apps/saml-launch`. Under a PAT, `GET /me/sessions` reports `isCurrent: false` for every session.
 

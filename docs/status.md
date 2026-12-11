@@ -26,8 +26,9 @@ reference.
   `prompt=select_account`, `login_hint` and `id_token_hint`.
 - Account emails are verified with a mailed code when SMTP is configured, or
   asserted by an admin.
-- Personal access tokens act as their owner at the forward-auth gateway and,
-  at the `full` level, on the management API. See
+- Personal access tokens act as their owner at the forward-auth gateway, can
+  sign in to the owner's OIDC applications, and, at the `full` level, act on
+  the management API. See
   [`forward-auth.md`](./forward-auth.md).
 
 **Upstream identity providers** ([`architecture.md`](./architecture.md#upstream-federation))
