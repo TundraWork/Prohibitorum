@@ -453,3 +453,17 @@ func TestIDTokenPictureUsesAvatarOrigin(t *testing.T) {
 		t.Fatalf("picture = %v, want %v", c["picture"], wantPic)
 	}
 }
+
+func TestIDTokenClaims_OmitsEmptySID(t *testing.T) {
+	in := baseInput()
+	in.SID = ""
+	if _, ok := idTokenClaims(testAccount(t), in)["sid"]; ok {
+		t.Fatal("sid must be absent when the login has no session")
+	}
+}
+
+func TestIDTokenClaims_KeepsSID(t *testing.T) {
+	if got := idTokenClaims(testAccount(t), baseInput())["sid"]; got != "sess-1" {
+		t.Fatalf("sid = %v, want sess-1", got)
+	}
+}

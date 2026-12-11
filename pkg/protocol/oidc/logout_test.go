@@ -286,3 +286,32 @@ func TestLogoutWrongIssuerRejected(t *testing.T) {
 		t.Fatal("session must NOT be revoked when iss mismatches")
 	}
 }
+
+func TestLogout_PATIDTokenHintRevokesNothing(t *testing.T) {
+	h := newEndpointHarness(t)
+	sid := h.withSessions(t)
+	h.registerPostLogout(t)
+
+	hint, err := h.p.signJWT(context.Background(), map[string]any{
+		"iss": testIssuer,
+		"sub": testSubject,
+		"aud": testClientID,
+		"exp": time.Now().Add(time.Hour).Unix(),
+		"iat": time.Now().Add(-time.Hour).Unix(),
+	}, "JWT")
+	if err != nil {
+		t.Fatalf("mint hint: %v", err)
+	}
+	q := url.Values{}
+	q.Set("id_token_hint", hint)
+	q.Set("post_logout_redirect_uri", testPostLogout)
+
+	rec := httptest.NewRecorder()
+	h.p.HandleLogout(rec, logoutReq(q))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("want 302, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if !h.sessionLive(t, sid) {
+		t.Fatal("a hint without sid must not revoke any session")
+	}
+}

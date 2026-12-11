@@ -48,6 +48,22 @@ type fakeTokenQueries struct {
 	// to fail. Only a family holding an identity:<slug> scope reads them.
 	knownSlugs []string
 	slugsErr   error
+	// pat answers GetLivePATByID; patErr forces its error (pgx.ErrNoRows for a
+	// revoked or expired token). patGranted/patGrantsErr answer PATGrantsApp.
+	pat          db.PersonalAccessToken
+	patErr       error
+	patGranted   bool
+	patGrantsErr error
+	patLookups   int
+}
+
+func (f *fakeTokenQueries) GetLivePATByID(context.Context, int32) (db.PersonalAccessToken, error) {
+	f.patLookups++
+	return f.pat, f.patErr
+}
+
+func (f *fakeTokenQueries) PATGrantsApp(context.Context, db.PATGrantsAppParams) (bool, error) {
+	return f.patGranted, f.patGrantsErr
 }
 
 func (f *fakeTokenQueries) ListKnownUpstreamIDPSlugs(context.Context) ([]string, error) {

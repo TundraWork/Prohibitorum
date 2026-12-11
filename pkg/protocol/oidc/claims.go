@@ -115,8 +115,11 @@ func idTokenClaims(a db.Account, in idTokenInput) map[string]any {
 		"exp":       in.Expiry.Unix(),
 		"iat":       in.IssuedAt.Unix(),
 		"auth_time": in.AuthTime.Unix(),
-		"sid":       in.SID,
 		"amr":       in.AMR,
+	}
+	// A login with no Prohibitorum session (a personal access token) has no sid.
+	if in.SID != "" {
+		c["sid"] = in.SID
 	}
 	if in.AccountID > 0 {
 		c[internalAccountIDClaim] = in.AccountID

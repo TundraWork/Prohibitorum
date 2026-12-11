@@ -58,3 +58,9 @@ UPDATE personal_access_token
 SET last_used_at = now()
 WHERE id = $1
   AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute');
+
+-- name: GetLivePATByID :one
+SELECT * FROM personal_access_token
+WHERE id = $1
+  AND revoked_at IS NULL
+  AND (expires_at IS NULL OR expires_at > now());

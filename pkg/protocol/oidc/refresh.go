@@ -103,6 +103,9 @@ type refreshFamily struct {
 	AuthTime           time.Time `json:"auth_time"`
 	AMR                []string  `json:"amr"`
 	ACR                string    `json:"acr"`
+	// PATID is the personal access token the grant was issued to, or 0 for a
+	// browser login. The family lives only as long as that token does.
+	PATID int32 `json:"pat_id,omitempty"`
 }
 
 // refreshFamilyKey is the KV key under which a family record is stored. This is
@@ -677,6 +680,26 @@ func (p *Provider) grantRefreshToken(w http.ResponseWriter, r *http.Request, cli
 				"client_id": client.ClientID,
 			})
 			writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidGrant, "originating session is no longer valid")
+			return
+		}
+	}
+
+	// A family issued to a personal access token ends with that token. As with
+	// the session check, a lookup failure makes no decision and keeps the family.
+	if fam.PATID != 0 {
+		ok, reason, perr := p.patStillGrants(ctx, fam.PATID, fam.AccountID, client.ClientID)
+		if perr != nil {
+			writeOIDCError(w, r, http.StatusInternalServerError, errCodeServerError, "could not verify personal access token")
+			return
+		}
+		if !ok {
+			_ = revokeFamily(ctx, p.kv, fam.FamilyID)
+			famAcctID := fam.AccountID
+			p.auditTokenEvent(ctx, r, audit.EventFail, &famAcctID, map[string]any{
+				"reason":    reason,
+				"client_id": client.ClientID,
+			})
+			writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidGrant, "personal access token is no longer valid for this application")
 			return
 		}
 	}

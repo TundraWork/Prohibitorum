@@ -150,6 +150,7 @@ type Querier interface {
 	GetForwardAuthAppByID(ctx context.Context, clientID string) (GetForwardAuthAppByIDRow, error)
 	GetForwardAuthClientByHost(ctx context.Context, forwardAuthHost pgtype.Text) (GetForwardAuthClientByHostRow, error)
 	GetGlobalGroup(ctx context.Context, groupID int32) (UserGroup, error)
+	GetLivePATByID(ctx context.Context, id int32) (PersonalAccessToken, error)
 	GetLoginAppearance(ctx context.Context) (GetLoginAppearanceRow, error)
 	GetLoginBackgroundImage(ctx context.Context, id int64) (GetLoginBackgroundImageRow, error)
 	GetOIDCAppGroup(ctx context.Context, arg GetOIDCAppGroupParams) (UserGroup, error)

@@ -270,6 +270,24 @@ func (p *Provider) grantAuthorizationCode(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	// A code issued to a personal access token is good only while that token is.
+	if ac.PATID != 0 {
+		ok, reason, perr := p.patStillGrants(ctx, ac.PATID, acct.ID, client.ClientID)
+		if perr != nil {
+			writeOIDCError(w, r, http.StatusInternalServerError, errCodeServerError, "could not verify personal access token")
+			return
+		}
+		if !ok {
+			acID := acct.ID
+			p.auditTokenEvent(ctx, r, audit.EventFail, &acID, map[string]any{
+				"reason":    reason,
+				"client_id": client.ClientID,
+			})
+			writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidGrant, "personal access token is no longer valid for this application")
+			return
+		}
+	}
+
 	decision, accessErr := p.evaluateOIDCAccess(ctx, acct.ID, client.ClientID)
 	if accessErr != nil {
 		writeOIDCError(w, r, http.StatusInternalServerError, errCodeServerError, "could not evaluate access")
@@ -320,6 +338,7 @@ func (p *Provider) grantAuthorizationCode(w http.ResponseWriter, r *http.Request
 			AuthTime:  ac.AuthTime,
 			AMR:       ac.AMR,
 			ACR:       ac.ACR,
+			PATID:     ac.PATID,
 		}, p.refreshInactivityTTL(), p.refreshAbsoluteTTL())
 		if err != nil {
 			writeOIDCError(w, r, http.StatusInternalServerError, errCodeServerError, "could not issue refresh token")

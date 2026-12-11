@@ -11,6 +11,31 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const getLivePATByID = `-- name: GetLivePATByID :one
+SELECT id, account_id, name, token_hash, token_hint, created_at, expires_at, last_used_at, revoked_at, access FROM personal_access_token
+WHERE id = $1
+  AND revoked_at IS NULL
+  AND (expires_at IS NULL OR expires_at > now())
+`
+
+func (q *Queries) GetLivePATByID(ctx context.Context, id int32) (PersonalAccessToken, error) {
+	row := q.db.QueryRow(ctx, getLivePATByID, id)
+	var i PersonalAccessToken
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.Name,
+		&i.TokenHash,
+		&i.TokenHint,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
+		&i.Access,
+	)
+	return i, err
+}
+
 const getPATByID = `-- name: GetPATByID :one
 SELECT id, account_id, name, token_hash, token_hint, created_at, expires_at, last_used_at, revoked_at, access FROM personal_access_token WHERE id = $1
 `
