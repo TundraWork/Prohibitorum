@@ -80,9 +80,9 @@ func LoadSession(cfg *configx.Config, q db.Querier, store *SessionStore, ipOf fu
 func (m *Manager) LoadSession() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// A management API request carrying a PAT is authenticated by the
-			// token alone (see patAuthMW); the cookie is not consulted.
-			if pat.SelectsManagementAuth(r) {
+			// A management API or OIDC authorize request carrying a PAT is
+			// answered for the token alone; the cookie is not consulted.
+			if pat.SelectsManagementAuth(r) || pat.SelectsAuthorizeAuth(r) {
 				next.ServeHTTP(w, r)
 				return
 			}

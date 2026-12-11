@@ -19,13 +19,6 @@ type patPrincipal struct {
 	Account db.Account
 }
 
-// authorizeUsesPAT reports whether r selects PAT mode. The header counts as
-// present even when empty, so a malformed one never falls back to a cookie.
-func authorizeUsesPAT(r *http.Request) bool {
-	_, present := r.Header[http.CanonicalHeaderKey(pat.HeaderName)]
-	return present
-}
-
 // authenticateAuthorizePAT resolves the token in the PAT header to a live token
 // and an enabled owner. When it returns false the response is already written:
 // 401 for a token that is not live, 503 when the lookup itself failed.

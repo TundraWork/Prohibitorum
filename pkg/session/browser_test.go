@@ -557,3 +557,36 @@ func TestBrowser_UnreadableEntryIsNotSkipped(t *testing.T) {
 		t.Fatalf("unreadable entry must not be dropped: %v", rec.Header().Values("Set-Cookie"))
 	}
 }
+
+// A PAT authorization request is answered for the token alone: the browser's
+// cookie is neither read nor renewed, and nothing is written back.
+func TestLoadSession_PATAuthorizeLeavesCookieAlone(t *testing.T) {
+	f := newBrowserFixture(t, 10)
+	f.signIn(1, false)
+
+	serve := func(withPAT bool) (*httptest.ResponseRecorder, *authn.Session) {
+		var got *authn.Session
+		rec := httptest.NewRecorder()
+		r := f.request(http.MethodGet, "/oauth/authorize")
+		if withPAT {
+			r.Header["X-Prohibitorum-Pat"] = []string{"prohibitorum_pat_x"}
+		}
+		f.m.LoadSession()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got = authn.SessionFromContext(r.Context())
+			if withPAT && BrowserFromContext(r.Context()) != nil {
+				t.Error("PAT request carries a browser")
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})).ServeHTTP(rec, r)
+		return rec, got
+	}
+
+	rec, got := serve(false) // control: the cookie is read
+	if got == nil || got.Account.ID != 1 || rec.Header().Get(AccountHeader) == "" {
+		t.Fatalf("control: session %+v headers %v", got, rec.Header())
+	}
+	rec, got = serve(true)
+	if got != nil || rec.Header().Get("Set-Cookie") != "" || rec.Header().Get(AccountHeader) != "" {
+		t.Fatalf("PAT request: session %+v headers %v", got, rec.Header())
+	}
+}

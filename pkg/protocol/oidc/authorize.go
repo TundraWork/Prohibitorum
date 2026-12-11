@@ -14,6 +14,7 @@ import (
 
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/authn"
+	"prohibitorum/pkg/credential/pat"
 	"prohibitorum/pkg/db"
 )
 
@@ -50,7 +51,7 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// or written. The token is checked before the client so a bad credential is
 	// always answered the same way.
 	var patPrin *patPrincipal
-	if authorizeUsesPAT(r) {
+	if pat.SelectsAuthorizeAuth(r) {
 		prin, ok := p.authenticateAuthorizePAT(w, r)
 		if !ok {
 			return

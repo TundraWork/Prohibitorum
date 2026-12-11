@@ -35,6 +35,17 @@ func SelectsManagementAuth(r *http.Request) bool {
 	return present
 }
 
+// SelectsAuthorizeAuth reports whether r is an OIDC authorization request that
+// carries the PAT header, present even if empty. Like a management request it is
+// answered for the token alone: the cookie session is not consulted.
+func SelectsAuthorizeAuth(r *http.Request) bool {
+	if r.URL.Path != "/oauth/authorize" {
+		return false
+	}
+	_, present := r.Header[http.CanonicalHeaderKey(HeaderName)]
+	return present
+}
+
 // ParseHeader extracts the raw token from the values of a present
 // X-Prohibitorum-PAT header. It requires exactly one value that starts with
 // Prefix and holds no whitespace or comma. Go's HTTP server already strips

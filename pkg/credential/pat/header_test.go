@@ -54,3 +54,28 @@ func TestSelectsManagementAuth(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectsAuthorizeAuth(t *testing.T) {
+	cases := []struct {
+		name   string
+		path   string
+		values []string // nil means the header is absent
+		want   bool
+	}{
+		{"present", "/oauth/authorize", []string{HeaderName}, true},
+		{"empty value", "/oauth/authorize", []string{""}, true},
+		{"absent", "/oauth/authorize", nil, false},
+		{"other path", "/oauth/token", []string{""}, false},
+		{"management path", "/api/prohibitorum/me", []string{""}, false},
+		{"longer path", "/oauth/authorize/extra", []string{""}, false},
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest("GET", c.path, nil)
+		if c.values != nil {
+			r.Header[http.CanonicalHeaderKey(HeaderName)] = c.values
+		}
+		if got := SelectsAuthorizeAuth(r); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
