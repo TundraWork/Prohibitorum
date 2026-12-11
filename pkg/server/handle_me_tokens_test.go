@@ -137,6 +137,10 @@ func newPATServer(q *fakePATQ) *Server {
 				Ref:         appaccess.AppRef{Kind: appaccess.KindOIDC, OIDCClientID: "oidc-only"},
 				DisplayName: "OIDC only",
 			},
+			{
+				Ref:         appaccess.AppRef{Kind: appaccess.KindSAML, SAMLSPID: 9, OIDCClientID: "saml-only"},
+				DisplayName: "SAML only",
+			},
 		}},
 		Audit: audit.NewWriter(q),
 	}
@@ -644,8 +648,8 @@ func TestHandleCreateMyToken_SelectedApps(t *testing.T) {
 		if tc.ok {
 			if err != nil {
 				t.Errorf("%s: %v", tc.name, err)
-			} else if len(q.apps) != len(tc.clientIDs) {
-				t.Errorf("%s: app rows = %+v", tc.name, q.apps)
+			} else if len(q.apps) != 1 || q.apps[0].ClientID != tc.clientIDs[0] {
+				t.Errorf("%s: app rows = %+v, want client %q", tc.name, q.apps, tc.clientIDs[0])
 			}
 			continue
 		}
