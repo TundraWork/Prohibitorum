@@ -122,7 +122,7 @@ A browser can be signed in to several Prohibitorum accounts at once. Sign-out en
 
 ## 3. Personal Access Tokens
 
-A **Personal Access Token (PAT)** is a user-owned bearer credential that can authenticate to the forward-auth verify endpoint, and, at the upper levels, to the management API. This lets non-browser API or automation clients traverse the gateway without a session cookie.
+A **Personal Access Token (PAT)** is a user-owned bearer credential that can authenticate to the forward-auth verify endpoint, sign in to OIDC applications at `/oauth/authorize`, and, at the upper levels, call the management API. This lets non-browser API or automation clients traverse the gateway without a session cookie.
 
 ### Access levels
 

@@ -207,7 +207,7 @@ A token can only sign in without interaction. It never reaches the login, accoun
 | Situation | Answer |
 |-----------|--------|
 | Malformed header, unknown, revoked or expired token, missing or disabled owner | `401 invalid_token` with `WWW-Authenticate: Bearer error="invalid_token"` |
-| Database error while looking up the token or its owner | `503 temporarily_unavailable` |
+| Database error while looking up the token, its owner or its application grant | `503 temporarily_unavailable` |
 | Unknown or disabled client, missing or unregistered `redirect_uri` | Same as the browser flow (Prohibitorum's error page) |
 | `selected_apps` token that does not list the application, the owner may not use it, or the application is a forward-auth application | `403 access_denied` |
 | Rate limit per account | `429 server_error` |
