@@ -2,22 +2,17 @@ package server
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
-
-	"github.com/jackc/pgx/v5"
 
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/authn"
 	"prohibitorum/pkg/credential/pat"
-	"prohibitorum/pkg/db"
 )
 
 // patAuthQueries is the DB surface patAuthMW needs.
 type patAuthQueries interface {
-	GetPATByTokenHash(ctx context.Context, tokenHash []byte) (db.PersonalAccessToken, error)
-	GetAccountByID(ctx context.Context, id int32) (db.Account, error)
+	pat.Lookup
 	TouchPATLastUsed(ctx context.Context, id int32) error
 }
 
@@ -48,43 +43,34 @@ func patAuthMW(q patAuthQueries, w audit.Writer) func(http.Handler) http.Handler
 				writeAuthErr(rw, authn.ErrPATInvalid())
 				return
 			}
-			row, err := q.GetPATByTokenHash(ctx, pat.HashToken(raw))
-			if errors.Is(err, pgx.ErrNoRows) {
-				audit.RecordOrLog(ctx, w, audit.Record{
-					Factor: audit.FactorPAT, Event: audit.EventFail,
-					Detail: map[string]any{"reason": "pat_unknown"},
-				})
-				writeAuthErr(rw, authn.ErrPATInvalid())
+			row, acct, fail, err := pat.Resolve(ctx, q, raw)
+			if err != nil {
+				writeAuthErr(rw, fmt.Errorf("patAuthMW: %w", err))
 				return
 			}
-			if err != nil {
-				writeAuthErr(rw, fmt.Errorf("patAuthMW: token lookup: %w", err))
+			if fail != "" {
+				rec := audit.Record{
+					Factor: audit.FactorPAT, Event: audit.EventFail,
+					Detail: map[string]any{"reason": string(fail)},
+				}
+				if fail != pat.FailUnknown {
+					ctx = audit.WithPATActor(ctx, row.ID)
+					rec.AccountID = &row.AccountID
+					if fail == pat.FailAccountDisabled {
+						observeDiagnosticAccount(ctx, acct.ID)
+					}
+				}
+				audit.RecordOrLog(ctx, w, rec)
+				if fail == pat.FailAccountDisabled {
+					writeAuthErr(rw, authn.ErrAccountDisabled())
+				} else {
+					writeAuthErr(rw, authn.ErrPATInvalid())
+				}
 				return
 			}
 			ctx = audit.WithPATActor(ctx, row.ID)
-			acctID := row.AccountID
-			acct, err := q.GetAccountByID(ctx, row.AccountID)
-			if errors.Is(err, pgx.ErrNoRows) {
-				audit.RecordOrLog(ctx, w, audit.Record{
-					AccountID: &acctID, Factor: audit.FactorPAT, Event: audit.EventFail,
-					Detail: map[string]any{"reason": "account_missing"},
-				})
-				writeAuthErr(rw, authn.ErrPATInvalid())
-				return
-			}
-			if err != nil {
-				writeAuthErr(rw, fmt.Errorf("patAuthMW: owner lookup: %w", err))
-				return
-			}
 			observeDiagnosticAccount(ctx, acct.ID)
-			if acct.Disabled {
-				audit.RecordOrLog(ctx, w, audit.Record{
-					AccountID: &acctID, Factor: audit.FactorPAT, Event: audit.EventFail,
-					Detail: map[string]any{"reason": "account_disabled"},
-				})
-				writeAuthErr(rw, authn.ErrAccountDisabled())
-				return
-			}
+			acctID := row.AccountID
 			access := pat.Access(row.Access)
 			if !access.AllowsAPI() {
 				audit.RecordOrLog(ctx, w, audit.Record{

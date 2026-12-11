@@ -6,14 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"prohibitorum/pkg/audit"
@@ -623,35 +621,23 @@ func (p *Provider) accountEmail(ctx context.Context, accountID int32) string {
 // (or RBAC).
 func (p *Provider) verifyForwardAuthPAT(w http.ResponseWriter, r *http.Request, raw string, client db.GetForwardAuthClientByHostRow) {
 	ctx := r.Context()
-	row, err := p.queries.GetPATByTokenHash(ctx, pat.HashToken(raw))
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	row, acct, failure, err := pat.Resolve(ctx, p.queries, raw)
+	if err != nil {
 		// A database failure says nothing about the token; do not report it as
 		// invalid, which would prompt a client to discard a good credential.
 		http.Error(w, "token lookup unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if err != nil {
-		audit.RecordOrLog(ctx, p.audit, audit.Record{
+	if failure != "" {
+		rec := audit.Record{
 			Factor: audit.FactorPAT,
 			Event:  audit.EventFail,
-			Detail: map[string]any{"reason": "pat_unknown", "client_id": client.ClientID},
-		})
-		writeBearerError(w, r, http.StatusUnauthorized, "invalid token")
-		return
-	}
-	acct, err := p.queries.GetAccountByID(ctx, row.AccountID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		http.Error(w, "token lookup unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if err != nil || acct.Disabled {
-		acctID := row.AccountID
-		audit.RecordOrLog(ctx, p.audit, audit.Record{
-			AccountID: &acctID,
-			Factor:    audit.FactorPAT,
-			Event:     audit.EventFail,
-			Detail:    map[string]any{"reason": "account_disabled", "client_id": client.ClientID},
-		})
+			Detail: map[string]any{"reason": string(failure), "client_id": client.ClientID},
+		}
+		if failure != pat.FailUnknown {
+			rec.AccountID = &row.AccountID
+		}
+		audit.RecordOrLog(ctx, p.audit, rec)
 		writeBearerError(w, r, http.StatusUnauthorized, "invalid token")
 		return
 	}

@@ -2,11 +2,8 @@ package oidc
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"slices"
-
-	"github.com/jackc/pgx/v5"
 
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/credential/pat"
@@ -48,29 +45,20 @@ func (p *Provider) authenticateAuthorizePAT(w http.ResponseWriter, r *http.Reque
 		writeBearerError(w, r, http.StatusUnauthorized, "invalid token")
 		return patPrincipal{}, false
 	}
-	token, err := p.queries.GetPATByTokenHash(ctx, pat.HashToken(raw))
+	token, acct, failure, err := pat.Resolve(ctx, p.queries, raw)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			fail(nil, "pat_unknown")
-		} else {
-			unavailable()
-		}
+		unavailable()
 		return patPrincipal{}, false
 	}
-	acct, err := p.queries.GetAccountByID(ctx, token.AccountID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			fail(&token.AccountID, "account_missing")
-		} else {
-			unavailable()
-		}
-		return patPrincipal{}, false
+	switch failure {
+	case "":
+		return patPrincipal{Token: token, Account: acct}, true
+	case pat.FailUnknown:
+		fail(nil, string(failure))
+	default:
+		fail(&token.AccountID, string(failure))
 	}
-	if acct.Disabled {
-		fail(&acct.ID, "account_disabled")
-		return patPrincipal{}, false
-	}
-	return patPrincipal{Token: token, Account: acct}, true
+	return patPrincipal{}, false
 }
 
 // patGrantsClient reports whether the token may sign in to clientID: every
