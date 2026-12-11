@@ -1043,6 +1043,14 @@ func TestMaintenanceGateWithSeveralAccounts(t *testing.T) {
 			t.Fatalf("header-less API write as the default admin = %d, want 200", rec.Code)
 		}
 	})
+	t.Run("a PAT authorization request is not judged as the browser's account", func(t *testing.T) {
+		_, b := newBrowser(t, member)
+		req := httptest.NewRequest(http.MethodGet, "/oauth/authorize", nil)
+		req.Header.Set("X-Prohibitorum-PAT", "prohibitorum_pat_x")
+		if rec := b.serve(gate.ServeHTTP, req); rec.Code != http.StatusOK {
+			t.Fatalf("PAT authorize beside a member cookie = %d, want 200 to the handler", rec.Code)
+		}
+	})
 	t.Run("navigation is blocked when no account here is an admin", func(t *testing.T) {
 		_, b := newBrowser(t, member)
 		if rec := b.serve(gate.ServeHTTP, httptest.NewRequest(http.MethodGet, "/oauth/authorize", nil)); rec.Code != http.StatusFound {

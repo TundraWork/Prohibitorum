@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"prohibitorum/pkg/configx"
+	"prohibitorum/pkg/credential/pat"
 	"prohibitorum/pkg/kv"
 	sessstore "prohibitorum/pkg/session"
 	"prohibitorum/pkg/weberr"
@@ -70,7 +71,8 @@ type navigationLocation struct {
 func navigationMW(store kv.Store, cfg *configx.Config) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !navigationHopPaths[r.URL.Path] {
+			// A token's authorization request is answered to the client as is.
+			if !navigationHopPaths[r.URL.Path] || pat.SelectsAuthorizeAuth(r) {
 				next.ServeHTTP(w, r)
 				return
 			}

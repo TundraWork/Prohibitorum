@@ -36,8 +36,8 @@ func SelectsManagementAuth(r *http.Request) bool {
 }
 
 // SelectsAuthorizeAuth reports whether r is an OIDC authorization request that
-// carries the PAT header, present even if empty. Like a management request it is
-// answered for the token alone: the cookie session is not consulted.
+// carries the PAT header, present even if empty; the cookie session plays no
+// part in it.
 func SelectsAuthorizeAuth(r *http.Request) bool {
 	if r.URL.Path != "/oauth/authorize" {
 		return false

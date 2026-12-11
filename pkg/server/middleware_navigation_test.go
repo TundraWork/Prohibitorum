@@ -181,3 +181,33 @@ func TestNavigationMW(t *testing.T) {
 		}
 	})
 }
+
+// A PAT authorization request is never a dashboard navigation: the RP gets the
+// plain redirect and no handoff cookie.
+func TestNavigationMW_PATAuthorizeIsNotHandedOff(t *testing.T) {
+	cfg := &configx.Config{PublicOrigins: []string{"https://id.example.com"}}
+	toRP := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://app.example.org/cb?code=c-secret&state=s", http.StatusFound)
+	})
+	serve := func(withPAT bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/oauth/authorize?client_id=wiki", nil)
+		req.Header.Set(navigationHeader, "follow")
+		if withPAT {
+			req.Header.Set("X-Prohibitorum-PAT", "prohibitorum_pat_x")
+		}
+		rr := httptest.NewRecorder()
+		navigationMW(kv.NewMemoryStore(), cfg)(toRP).ServeHTTP(rr, req)
+		return rr
+	}
+
+	if rr := serve(false); rr.Code != http.StatusOK || rr.Header().Get("Set-Cookie") == "" {
+		t.Fatalf("control: %d, Set-Cookie %q, want the handoff", rr.Code, rr.Header().Get("Set-Cookie"))
+	}
+	rr := serve(true)
+	if rr.Code != http.StatusFound || rr.Header().Get("Location") != "https://app.example.org/cb?code=c-secret&state=s" {
+		t.Fatalf("PAT: %d Location %q, want the plain redirect", rr.Code, rr.Header().Get("Location"))
+	}
+	if rr.Header().Get("Set-Cookie") != "" || strings.Contains(rr.Body.String(), "location") {
+		t.Fatalf("PAT: Set-Cookie %q body %q", rr.Header().Get("Set-Cookie"), rr.Body.String())
+	}
+}
