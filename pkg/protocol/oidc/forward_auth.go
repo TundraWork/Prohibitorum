@@ -653,19 +653,16 @@ func (p *Provider) verifyForwardAuthPAT(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "service under maintenance", http.StatusServiceUnavailable)
 		return
 	}
-	if !pat.Access(row.Access).AllowsAllApps() {
-		granted, gerr := p.queries.PATGrantsApp(ctx, db.PATGrantsAppParams{PatID: row.ID, ClientID: client.ClientID})
-		if gerr != nil || !granted {
-			acctID := acct.ID
-			audit.RecordOrLog(ctx, p.audit, audit.Record{
-				AccountID: &acctID,
-				Factor:    audit.FactorPAT,
-				Event:     audit.EventFail,
-				Detail:    map[string]any{"reason": "pat_app_not_granted", "client_id": client.ClientID},
-			})
-			http.Error(w, "forbidden", http.StatusForbidden) // PAT not granted for this app (or lookup failed: fail closed)
-			return
-		}
+	if granted, gerr := p.patGrantsClient(ctx, row, client.ClientID); gerr != nil || !granted {
+		acctID := acct.ID
+		audit.RecordOrLog(ctx, p.audit, audit.Record{
+			AccountID: &acctID,
+			Factor:    audit.FactorPAT,
+			Event:     audit.EventFail,
+			Detail:    map[string]any{"reason": "pat_app_not_granted", "client_id": client.ClientID},
+		})
+		http.Error(w, "forbidden", http.StatusForbidden) // PAT not granted for this app (or lookup failed: fail closed)
+		return
 	}
 	decision, accessErr := p.evaluateOIDCAccess(ctx, acct.ID, client.ClientID)
 	if accessErr != nil || !decision.Allowed {

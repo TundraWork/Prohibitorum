@@ -6449,9 +6449,10 @@ func main() {
 
 		step(fmt.Sprintf("pat %d/%d — OIDC sign-in with a PAT: code → tokens (amr=pat, no sid), unlisted app → 403, revoked PAT ends code exchange and refresh", 9, nPAT))
 		{
+			noFollow := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 			// patAuthorize presents only the PAT header on /oauth/authorize, with
 			// no cookie jar, and does not follow the redirect.
-			patAuthorize := func(token string) (int, string, string) {
+			patAuthorize := func(token string) (status int, verifier, code, body string) {
 				verifier, challenge := genPKCE()
 				state := randState()
 				q := url.Values{
@@ -6469,33 +6470,31 @@ func main() {
 					log.Fatalf("pat oidc: build authorize request: %v", err)
 				}
 				req.Header.Set("X-Prohibitorum-PAT", token)
-				hc := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-				resp, err := hc.Do(req)
+				resp, err := noFollow.Do(req)
 				if err != nil {
 					log.Fatalf("pat oidc: GET /oauth/authorize: %v", err)
 				}
-				body, _ := io.ReadAll(resp.Body)
+				raw, _ := io.ReadAll(resp.Body)
 				resp.Body.Close()
 				if resp.StatusCode != http.StatusFound {
-					return resp.StatusCode, "", string(body)
+					return resp.StatusCode, "", "", string(raw)
 				}
 				if len(resp.Header.Values("Set-Cookie")) != 0 {
 					log.Fatalf("pat oidc: PAT authorize set a cookie: %v", resp.Header.Values("Set-Cookie"))
 				}
-				code, err := parseAuthorizeRedirect(resp.Header.Get("Location"), rpRedirectURI, state, issuer)
+				code, err = parseAuthorizeRedirect(resp.Header.Get("Location"), rpRedirectURI, state, issuer)
 				if err != nil {
 					log.Fatalf("pat oidc: authorize redirect: %v", err)
 				}
-				return resp.StatusCode, verifier + " " + code, ""
+				return resp.StatusCode, verifier, code, ""
 			}
 			// patCode runs /authorize for a token that must succeed and returns the
 			// code and its PKCE verifier.
 			patCode := func(token string) (verifier, code string) {
-				status, vc, body := patAuthorize(token)
+				status, verifier, code, body := patAuthorize(token)
 				if status != http.StatusFound {
 					log.Fatalf("pat oidc: authorize with PAT: want 302, got %d — %s", status, firstN(body, 300))
 				}
-				verifier, code, _ = strings.Cut(vc, " ")
 				return verifier, code
 			}
 			exchange := func(verifier, code string) (*oidcTokenResponse, error) {
@@ -6549,7 +6548,7 @@ func main() {
 
 			// A selected_apps token that does not list the RP is refused outright.
 			unlisted := createPAT("smoke-oidc-unlisted", "selected_apps", []string{faClient})
-			if status, _, body := patAuthorize(unlisted.Token); status != http.StatusForbidden || !strings.Contains(body, "access_denied") {
+			if status, _, _, body := patAuthorize(unlisted.Token); status != http.StatusForbidden || !strings.Contains(body, "access_denied") {
 				log.Fatalf("pat oidc: unlisted selected_apps PAT: want 403 access_denied, got %d — %s", status, firstN(body, 300))
 			}
 			log.Printf("  selected_apps PAT without %s → 403 access_denied ✓", rpClientID)

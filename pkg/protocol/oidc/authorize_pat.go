@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -87,10 +88,8 @@ func (p *Provider) patGrantsClient(ctx context.Context, t db.PersonalAccessToken
 // token is the owner's alone, so a request asking to choose an account, or
 // hinting at another one, is refused rather than interpreted.
 func (p *Provider) patIdentityMismatch(r *http.Request, owner db.Account, prompts []string) (code, desc string) {
-	for _, pr := range prompts {
-		if pr == "select_account" {
-			return errCodeAccountSelectionRequired, "a personal access token cannot select an account"
-		}
+	if slices.Contains(prompts, "select_account") {
+		return errCodeAccountSelectionRequired, "a personal access token cannot select an account"
 	}
 	q := r.URL.Query()
 	if hint := q.Get("id_token_hint"); hint != "" {

@@ -257,7 +257,6 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 			redirectError(w, r, redirectURI, errCodeLoginRequired, "authentication required", state, p.cfg.OIDC.Issuer)
 			return
 		}
-		acctID := accountID
 		denyDetail := map[string]any{
 			"reason":    appAccessAuditReason(decision.Source),
 			"client_id": clientID,
@@ -267,7 +266,7 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 			denyDetail["pat_id"] = patPrin.Token.ID
 		}
 		audit.RecordOrLog(r.Context(), p.audit, audit.Record{
-			AccountID: &acctID,
+			AccountID: &accountID,
 			Factor:    audit.FactorOIDCClient,
 			Event:     audit.EventAccessDenied,
 			IP:        audit.ParseIPOrNil(p.auditIP(r)),
@@ -278,7 +277,7 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 			writeOIDCError(w, r, http.StatusForbidden, errCodeAccessDenied, "the account may not use this application")
 			return
 		}
-		p.appAccessDenied(w, r, redirectURI, client.DisplayName, state, r.URL.RequestURI(), wantNone, acctID)
+		p.appAccessDenied(w, r, redirectURI, client.DisplayName, state, r.URL.RequestURI(), wantNone, accountID)
 		return
 	}
 

@@ -31,17 +31,18 @@ func SelectsManagementAuth(r *http.Request) bool {
 	if !strings.HasPrefix(p, managementAPIPrefix) || strings.HasPrefix(p, forwardAuthAPIPrefix) {
 		return false
 	}
-	_, present := r.Header[http.CanonicalHeaderKey(HeaderName)]
-	return present
+	return carriesHeader(r)
 }
 
 // SelectsAuthorizeAuth reports whether r is an OIDC authorization request that
 // carries the PAT header, present even if empty; the cookie session plays no
 // part in it.
 func SelectsAuthorizeAuth(r *http.Request) bool {
-	if r.URL.Path != "/oauth/authorize" {
-		return false
-	}
+	return r.URL.Path == "/oauth/authorize" && carriesHeader(r)
+}
+
+// carriesHeader reports whether the PAT header is present, even if empty.
+func carriesHeader(r *http.Request) bool {
 	_, present := r.Header[http.CanonicalHeaderKey(HeaderName)]
 	return present
 }
