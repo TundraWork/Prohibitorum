@@ -651,7 +651,7 @@ func TestForwardAuthCallback_Success(t *testing.T) {
 // session it would mint is not, so the callback refuses it.
 func TestForwardAuthCallback_RefusesPATCode(t *testing.T) {
 	ctx := context.Background()
-	p, store := newFAProvider(&fakeFAQueries{})
+	p, store, ra := newFAProviderAudit(&fakeFAQueries{})
 	spy := &faSessionSpy{Store: store}
 	p.kv = spy
 	store = spy
@@ -690,6 +690,18 @@ func TestForwardAuthCallback_RefusesPATCode(t *testing.T) {
 	}
 	if len(spy.sessions) != 0 {
 		t.Fatalf("a forward-auth session was minted: %v", spy.sessions)
+	}
+	var found bool
+	for _, r := range ra.records {
+		if r.Detail["reason"] == "pat_code" {
+			found = true
+			if r.AccountID == nil || *r.AccountID != 42 || r.Detail["pat_id"] != int32(91) {
+				t.Fatalf("pat_code record names account %v, detail %v", r.AccountID, r.Detail)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no pat_code record: %+v", ra.records)
 	}
 }
 

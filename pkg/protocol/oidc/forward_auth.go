@@ -468,10 +468,12 @@ func (p *Provider) HandleForwardAuthCallback(w http.ResponseWriter, r *http.Requ
 	// A code issued to a personal access token is bound to that token; the
 	// gateway session it would mint is not.
 	if ac.PATID != 0 {
+		acctID := ac.AccountID
 		audit.RecordOrLog(ctx, p.audit, audit.Record{
-			Factor: audit.FactorOIDCClient,
-			Event:  audit.EventFail,
-			Detail: map[string]any{"reason": "pat_code", "client_id": st.ClientID},
+			AccountID: &acctID,
+			Factor:    audit.FactorOIDCClient,
+			Event:     audit.EventFail,
+			Detail:    map[string]any{"reason": "pat_code", "client_id": st.ClientID, "pat_id": ac.PATID},
 		})
 		p.redirectToErrorPage(w, r, errCodeServerError)
 		return
