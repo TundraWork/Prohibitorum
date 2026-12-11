@@ -441,13 +441,14 @@ export function tokensQueryOptions() {
   });
 }
 
-export function forwardAuthAppsQueryOptions() {
+/** The applications a token may be limited to, OIDC and forward-auth alike. */
+export function tokenAppsQueryOptions() {
   return queryOptions({
-    queryKey: ["session", "forward-auth-apps"],
+    queryKey: ["session", "token-apps"],
     meta: { requiresSession: true },
     queryFn: ({ signal }) =>
       requireJsonData(
-        client.GET("/api/prohibitorum/me/forward-auth-apps", { signal }),
+        client.GET("/api/prohibitorum/me/token-apps", { signal }),
       ),
   });
 }

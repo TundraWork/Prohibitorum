@@ -19,13 +19,14 @@ import {
   revokeTokenMutationOptions,
 } from "@/api/mutations";
 import {
-  forwardAuthAppsQueryOptions,
   sessionQueryOptions,
+  tokenAppsQueryOptions,
   tokensQueryOptions,
 } from "@/api/queries";
 import { runWithSudo } from "@/api/sudo";
 import { sudoReason } from "@/api/sudo-reasons";
 import { quietQuery, withInlineReport } from "@/app/query-client";
+import { AppKindBadge } from "@/components/custom/app-kind";
 import { Button } from "@/components/custom/Button";
 import { ChoiceTile } from "@/components/custom/ChoiceTile";
 import { ConfirmDialog } from "@/components/custom/ConfirmDialog";
@@ -161,7 +162,7 @@ const accessOptions: {
  *
  * A token has one access level: the applications chosen, every application you
  * can use, full access, or full access that also skips confirming it is you.
- * The chosen applications come from `GET /me/forward-auth-apps`, so a caller
+ * The chosen applications come from `GET /me/token-apps`, so a caller
  * picks from what they can use rather than typing an identifier.
  *
  * A failed revoke is reported by the console's error toast, which the query
@@ -199,7 +200,7 @@ function TokenList() {
   const queryClient = useQueryClient();
   const { data: tokens } = useSuspenseQuery(quietQuery(tokensQueryOptions()));
   // Only fills the create dialog: a failed read is told there, not as a toast.
-  const apps = useQuery(quietQuery(forwardAuthAppsQueryOptions()));
+  const apps = useQuery(quietQuery(tokenAppsQueryOptions()));
   const session = useQuery(sessionQueryOptions());
   const [plaintext, setPlaintext] = useState<string | null>(null);
   const accessTokenFilename = useDownloadFilename("access-token.txt");
@@ -354,7 +355,7 @@ export function buildTokenRequest(input: {
   };
 }
 
-type ForwardAuthApp = components["schemas"]["MyForwardAuthApp"];
+type TokenApp = components["schemas"]["TokenApp"];
 
 type CreateToken = UseMutationResult<
   components["schemas"]["PersonalAccessTokenCreated"],
@@ -380,7 +381,7 @@ function CreateTokenDialog({
   onCreated,
 }: {
   /** Undefined while the list is still being read. */
-  apps: ForwardAuthApp[] | undefined;
+  apps: TokenApp[] | undefined;
   /** The read failed, so the list is not known to be empty or full. */
   appsFailed: boolean;
   isAdmin: boolean;
@@ -429,7 +430,7 @@ function CreateTokenForm({
   onCancel,
   onCreated,
 }: {
-  apps: ForwardAuthApp[] | undefined;
+  apps: TokenApp[] | undefined;
   appsFailed: boolean;
   isAdmin: boolean;
   create: CreateToken;
@@ -572,6 +573,7 @@ function CreateTokenForm({
                       aria-invalid={invalid || undefined}
                     />
                     <span className="wrap-anywhere">{app.displayName}</span>
+                    <AppKindBadge kind={app.kind} className="shrink-0" />
                   </Label>
                 ))}
               </div>

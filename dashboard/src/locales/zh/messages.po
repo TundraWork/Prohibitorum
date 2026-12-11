@@ -4248,7 +4248,7 @@ msgid "admin.federation.connection.mode.manual.hint"
 msgstr "适用于不支持自动发现的提供商。"
 
 #. js-lingui-explicit-id
-#: src/pages/launcher/ProtocolCapsule.tsx
+#: src/components/custom/app-kind.tsx
 msgid "launcher.kind.forward_auth.name"
 msgstr "前向认证"
 
@@ -6380,7 +6380,7 @@ msgid "admin.federation.protocol.oidc"
 msgstr "OpenID Connect"
 
 #. js-lingui-explicit-id
-#: src/pages/launcher/ProtocolCapsule.tsx
+#: src/components/custom/app-kind.tsx
 msgid "launcher.kind.oidc"
 msgstr "通过 OpenID Connect 登录"
 
@@ -7568,7 +7568,7 @@ msgid "admin.oidc-apps.scope.openid"
 msgstr "登录必需，始终包含。"
 
 #. js-lingui-explicit-id
-#: src/pages/launcher/ProtocolCapsule.tsx
+#: src/components/custom/app-kind.tsx
 msgid "launcher.kind.forward_auth"
 msgstr "访问时需要登录"
 
@@ -7868,7 +7868,7 @@ msgid "console.admin.saml-applications"
 msgstr "SAML 应用"
 
 #. js-lingui-explicit-id
-#: src/pages/launcher/ProtocolCapsule.tsx
+#: src/components/custom/app-kind.tsx
 msgid "launcher.kind.saml"
 msgstr "通过 SAML 登录"
 

@@ -61,7 +61,7 @@ type MyAvatarSource = components["schemas"]["MyAvatarSourceView"];
 type SessionListItem = components["schemas"]["SessionListItem"];
 type Identity = components["schemas"]["AccountIdentityView"];
 type Token = components["schemas"]["PersonalAccessTokenView"];
-type ForwardAuthApp = components["schemas"]["MyForwardAuthApp"];
+type TokenApp = components["schemas"]["TokenApp"];
 type ConsentedApp = components["schemas"]["ConsentedApp"];
 type LaunchpadApp = components["schemas"]["LaunchpadApp"];
 type Provider = components["schemas"]["FederationProvider"];
@@ -666,11 +666,22 @@ function tokenList(count: number): Token[] {
   });
 }
 
-function forwardAuthAppList(config: MockConfig): ForwardAuthApp[] {
-  return range(config.lists.forwardAuthApps).map((index) => ({
+/** Both kinds a token can name, in the server's display-name order. */
+function tokenAppList(config: MockConfig): TokenApp[] {
+  const count = config.lists.forwardAuthApps;
+  const forwardAuth = range(count).map((index) => ({
     clientId: `forward-auth-${index + 1}`,
     displayName: `Protected service ${index + 1}`,
+    kind: "forward_auth" as const,
   }));
+  const oidc = range(count).map((index) => ({
+    clientId: `mock-oidc-${index + 1}`,
+    displayName: `Sample OIDC application ${index + 1}`,
+    kind: "oidc" as const,
+  }));
+  return [...forwardAuth, ...oidc].sort((a, b) =>
+    a.displayName.localeCompare(b.displayName),
+  );
 }
 
 function consentedAppList(config: MockConfig): ConsentedApp[] {
@@ -2579,8 +2590,8 @@ function readReply(
       return guarded(config, () => json(identityList(config.lists.identities)));
     case "/api/prohibitorum/me/tokens":
       return guarded(config, () => json(tokenList(config.lists.tokens)));
-    case "/api/prohibitorum/me/forward-auth-apps":
-      return guarded(config, () => json(forwardAuthAppList(config)));
+    case "/api/prohibitorum/me/token-apps":
+      return guarded(config, () => json(tokenAppList(config)));
     case "/api/prohibitorum/me/consent":
       return guarded(config, () => json(consentedAppList(config)));
     case "/api/prohibitorum/me/apps":
@@ -3640,9 +3651,8 @@ function writeReply(
             ).map((clientId) => ({
               clientId,
               displayName:
-                forwardAuthAppList(config).find(
-                  (app) => app.clientId === clientId,
-                )?.displayName ?? clientId,
+                tokenAppList(config).find((app) => app.clientId === clientId)
+                  ?.displayName ?? clientId,
             })),
             createdAt: iso(0),
           },

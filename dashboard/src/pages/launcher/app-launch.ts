@@ -4,8 +4,8 @@ import type { MouseEvent } from "react";
 import { samlLaunchMutationOptions } from "@/api/mutations";
 import { loadDocument } from "@/app/load-document";
 import { browserAccountCountAtom } from "@/app/tab-account";
+import type { AppKind } from "@/components/custom/app-kind";
 import { store } from "@/i18n";
-import type { AppKind } from "@/pages/launcher/ProtocolCapsule";
 
 /** The service an IdP-initiated launch address names. */
 function spOf(launchUrl: string): string | undefined {

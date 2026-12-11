@@ -4248,7 +4248,7 @@ msgid "admin.federation.connection.mode.manual.hint"
 msgstr "For providers that don't publish a discovery document."
 
 #. js-lingui-explicit-id
-#: src/pages/launcher/ProtocolCapsule.tsx
+#: src/components/custom/app-kind.tsx
 msgid "launcher.kind.forward_auth.name"
 msgstr "Forward auth"
 
@@ -6380,7 +6380,7 @@ msgid "admin.federation.protocol.oidc"
 msgstr "OpenID Connect"
 
 #. js-lingui-explicit-id
-#: src/pages/launcher/ProtocolCapsule.tsx
+#: src/components/custom/app-kind.tsx
 msgid "launcher.kind.oidc"
 msgstr "OpenID Connect sign-in"
 
@@ -7568,7 +7568,7 @@ msgid "admin.oidc-apps.scope.openid"
 msgstr "Required to sign in. Always included."
 
 #. js-lingui-explicit-id
-#: src/pages/launcher/ProtocolCapsule.tsx
+#: src/components/custom/app-kind.tsx
 msgid "launcher.kind.forward_auth"
 msgstr "Requires sign-in to access"
 
@@ -7868,7 +7868,7 @@ msgid "console.admin.saml-applications"
 msgstr "SAML applications"
 
 #. js-lingui-explicit-id
-#: src/pages/launcher/ProtocolCapsule.tsx
+#: src/components/custom/app-kind.tsx
 msgid "launcher.kind.saml"
 msgstr "SAML sign-in"
 

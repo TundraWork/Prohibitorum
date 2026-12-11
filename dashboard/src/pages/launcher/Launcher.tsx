@@ -14,6 +14,7 @@ import {
   myAppsQueryOptions,
   sessionQueryOptions,
 } from "@/api/queries";
+import type { AppKind } from "@/components/custom/app-kind";
 import { ConfirmDialog } from "@/components/custom/ConfirmDialog";
 import { SectionFailure } from "@/components/custom/Section";
 import {
@@ -47,10 +48,7 @@ import {
   type LaunchpadApp,
 } from "@/pages/launcher/AppTile";
 import { useAppLaunch } from "@/pages/launcher/app-launch";
-import {
-  type AppKind,
-  ProtocolCapsule,
-} from "@/pages/launcher/ProtocolCapsule";
+import { ProtocolCapsule } from "@/pages/launcher/ProtocolCapsule";
 
 /** Tiles in columns that fill the page, none narrower than a name needs. */
 const pad =

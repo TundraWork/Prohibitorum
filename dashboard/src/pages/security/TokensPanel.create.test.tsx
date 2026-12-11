@@ -21,7 +21,7 @@ import { TokensPanel } from "@/pages/security/TokensPanel";
 import { publicConfigFixture } from "@/test/public-config";
 
 type Session = components["schemas"]["SessionView"];
-type App = components["schemas"]["MyForwardAuthApp"];
+type App = components["schemas"]["TokenApp"];
 type Token = components["schemas"]["PersonalAccessTokenView"];
 
 const fetchBoundary = vi.fn<(request: Request) => Promise<Response>>();
@@ -55,7 +55,7 @@ afterEach(() => {
 });
 
 function mount({
-  apps = [{ clientId: "wiki", displayName: "Wiki" }],
+  apps = [{ clientId: "wiki", displayName: "Wiki", kind: "forward_auth" }],
   role = "user",
   tokens = [],
   createFailure,
@@ -83,7 +83,7 @@ function mount({
       return new Response(null, { status: 500 });
     }
     if (path.endsWith("/me")) return Response.json(session);
-    if (path.endsWith("/me/forward-auth-apps")) return Response.json(apps);
+    if (path.endsWith("/me/token-apps")) return Response.json(apps);
     if (path.endsWith("/me/sudo/methods")) {
       return Response.json({ methods: ["password_totp"], fresh: true });
     }
@@ -200,6 +200,39 @@ describe("creating an access token", () => {
     expect(reveal).toContainElement(document.activeElement as HTMLElement);
   });
 
+  it("offers OIDC and forward-auth applications, each with its type", async () => {
+    const user = userEvent.setup();
+    mount({
+      apps: [
+        { clientId: "mojo", displayName: "Mojo", kind: "oidc" },
+        { clientId: "wiki", displayName: "Wiki", kind: "forward_auth" },
+      ],
+    });
+    const dialog = await openDialog(user);
+    await user.type(within(dialog).getByLabelText("Name"), "CI");
+    await user.click(
+      within(dialog).getByRole("radio", { name: "Applications you choose" }),
+    );
+    const group = within(dialog).getByRole("group", { name: "Applications" });
+    const mojo = within(group).getByRole("checkbox", { name: /Mojo/ });
+    const wiki = within(group).getByRole("checkbox", { name: /Wiki/ });
+    expect(mojo).toHaveAccessibleName(/OIDC/);
+    expect(wiki).toHaveAccessibleName(/Forward auth/);
+
+    // The capsule sits inside the label, so pressing it chooses the app.
+    await user.click(within(group).getByText("OIDC"));
+    expect(mojo).toBeChecked();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create token" }),
+    );
+    await waitFor(() => expect(creates()).toHaveLength(1));
+    expect(await creates()[0]?.json()).toMatchObject({
+      access: "selected_apps",
+      appClientIds: ["mojo"],
+    });
+  });
+
   it("marks the application list when none is chosen", async () => {
     const user = userEvent.setup();
     mount();
@@ -218,7 +251,7 @@ describe("creating an access token", () => {
       ),
     ).toBeInTheDocument();
     expect(
-      within(group).getByRole("checkbox", { name: "Wiki" }),
+      within(group).getByRole("checkbox", { name: /^Wiki/ }),
     ).toHaveAttribute("aria-invalid", "true");
     // Both fields say what is missing at once, not one per attempt.
     expect(
@@ -226,7 +259,7 @@ describe("creating an access token", () => {
     ).toBeInTheDocument();
     expect(creates()).toHaveLength(0);
 
-    await user.click(within(group).getByRole("checkbox", { name: "Wiki" }));
+    await user.click(within(group).getByRole("checkbox", { name: /^Wiki/ }));
     expect(
       within(group).queryByText(
         "Select at least one application, or choose a different access level.",
@@ -319,8 +352,8 @@ describe("the access levels", () => {
     const user = userEvent.setup();
     mount({
       apps: [
-        { clientId: "wiki", displayName: "Wiki" },
-        { clientId: "grafana", displayName: "Grafana" },
+        { clientId: "wiki", displayName: "Wiki", kind: "forward_auth" },
+        { clientId: "grafana", displayName: "Grafana", kind: "forward_auth" },
       ],
     });
     const dialog = await openDialog(user);
@@ -348,8 +381,8 @@ describe("the access levels", () => {
     const user = userEvent.setup();
     mount({
       apps: [
-        { clientId: "wiki", displayName: "Wiki" },
-        { clientId: "grafana", displayName: "Grafana" },
+        { clientId: "wiki", displayName: "Wiki", kind: "forward_auth" },
+        { clientId: "grafana", displayName: "Grafana", kind: "forward_auth" },
       ],
     });
     const dialog = await openDialog(user);
@@ -359,7 +392,7 @@ describe("the access levels", () => {
     const group = await within(dialog).findByRole("group", {
       name: "Applications",
     });
-    await user.click(within(group).getByRole("checkbox", { name: "Grafana" }));
+    await user.click(within(group).getByRole("checkbox", { name: /^Grafana/ }));
     await user.type(within(dialog).getByLabelText("Name"), "Dash");
     await user.click(
       within(dialog).getByRole("button", { name: "Create token" }),
@@ -588,7 +621,7 @@ describe("the token list read", () => {
 
   it("says the applications could not be loaded instead of claiming there are none", async () => {
     const user = userEvent.setup();
-    mount({ failRead: ["/me/forward-auth-apps"] });
+    mount({ failRead: ["/me/token-apps"] });
     const dialog = await openDialog(user);
 
     expect(

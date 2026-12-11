@@ -15,6 +15,7 @@ import {
   notifyFailure,
   notifySuccess,
 } from "@/components/custom/AppNotifications";
+import type { AppKind } from "@/components/custom/app-kind";
 import { initialsOf } from "@/components/custom/EntityAvatar";
 import {
   Menu,
@@ -26,10 +27,7 @@ import {
 } from "@/components/ui/menu";
 import { appTint } from "@/lib/app-color";
 import { useAppLaunch } from "@/pages/launcher/app-launch";
-import {
-  type AppKind,
-  ProtocolCapsule,
-} from "@/pages/launcher/ProtocolCapsule";
+import { ProtocolCapsule } from "@/pages/launcher/ProtocolCapsule";
 
 export type LaunchpadApp = components["schemas"]["LaunchpadApp"];
 

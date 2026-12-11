@@ -1,9 +1,6 @@
-import { useLingui } from "@lingui/react/macro";
-import { Blocks, FileKey, Route } from "lucide-react";
+import { type AppKind, useAppKind } from "@/components/custom/app-kind";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-
-export type AppKind = "oidc" | "saml" | "forward_auth";
 
 /**
  * How an application signs the member in, as one glyph in a capsule with its
@@ -19,33 +16,7 @@ export function ProtocolCapsule({
   kind: AppKind;
   className?: string;
 }) {
-  const { t } = useLingui();
-  const { Icon, name, hint } = {
-    oidc: {
-      Icon: Blocks,
-      name: "OIDC",
-      hint: t({
-        id: "launcher.kind.oidc",
-        message: "OpenID Connect sign-in",
-      }),
-    },
-    saml: {
-      Icon: FileKey,
-      name: "SAML",
-      hint: t({ id: "launcher.kind.saml", message: "SAML sign-in" }),
-    },
-    forward_auth: {
-      Icon: Route,
-      name: t({
-        id: "launcher.kind.forward_auth.name",
-        message: "Forward auth",
-      }),
-      hint: t({
-        id: "launcher.kind.forward_auth",
-        message: "Requires sign-in to access",
-      }),
-    },
-  }[kind];
+  const { Icon, name, hint } = useAppKind(kind);
   return (
     <Tooltip>
       <TooltipTrigger
