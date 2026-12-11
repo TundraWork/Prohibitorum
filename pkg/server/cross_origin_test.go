@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"prohibitorum/pkg/authn"
+	"prohibitorum/pkg/credential/pat"
 	"prohibitorum/pkg/db"
 	sessstore "prohibitorum/pkg/session"
 	"prohibitorum/pkg/weberr"
@@ -261,5 +262,22 @@ func TestRouteTableCORSAndBypassWiring(t *testing.T) {
 	router.ServeHTTP(apiRec, apiReq)
 	if apiRec.Code != http.StatusForbidden {
 		t.Errorf("cross-site PUT /api/prohibitorum/...: status %d, want 403 (global middleware missing?)", apiRec.Code)
+	}
+}
+
+// A PAT request to the authorize endpoint is answered without CORS headers: a
+// page in another origin must not read the response, whatever Origin it sends.
+func TestRouteTableAuthorizeWithPATHasNoCORS(t *testing.T) {
+	router, _ := newRouteTable(nil, routeWiringSigningKeyQueries{})
+	req := httptest.NewRequest(http.MethodGet, "/oauth/authorize", nil)
+	req.Host = "id.example"
+	req.Header.Set("Origin", "https://evil.example")
+	req.Header.Set(pat.HeaderName, "not-a-token")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	for name := range rec.Header() {
+		if strings.HasPrefix(http.CanonicalHeaderKey(name), "Access-Control-Allow-") {
+			t.Errorf("PAT authorize response carries %s", name)
+		}
 	}
 }
