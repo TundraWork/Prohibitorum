@@ -21,6 +21,7 @@ import (
 
 	"context"
 	"github.com/danielgtaylor/huma/v2"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -31,6 +32,7 @@ import (
 	"prohibitorum/pkg/appaccess"
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/authn"
+	"prohibitorum/pkg/contract"
 	"prohibitorum/pkg/db"
 )
 
@@ -517,7 +519,7 @@ func TestHandleCreateMyToken_RejectsBadSelections(t *testing.T) {
 		{"selected with empty list", "selected_apps", []string{}},
 		{"duplicate app", "selected_apps", []string{"svc", "svc"}},
 		{"app not offered", "selected_apps", []string{"not-authorized"}},
-		{"non forward-auth app", "selected_apps", []string{"oidc-only"}},
+		{"SAML app", "selected_apps", []string{"saml-only"}},
 		{"one good one bad", "selected_apps", []string{"svc", "nope"}},
 		{"all_apps with apps", "all_apps", []string{"svc"}},
 		{"full with apps", "full", []string{"svc"}},
@@ -599,24 +601,62 @@ func TestHandleListMyTokens_IncludesApps(t *testing.T) {
 	}
 }
 
-// TestHandleListMyForwardAuthApps — returns the caller's authorized FA apps
-// for the create picker.
-func TestHandleListMyForwardAuthApps(t *testing.T) {
+// The picker lists the owner's OIDC and forward-auth apps, never SAML, sorted
+// by display name then client ID.
+func TestHandleListMyTokenApps(t *testing.T) {
 	t.Parallel()
 
-	q := &fakePATQ{}
-	s := newPATServer(q)
-	ctx := patCtx(1)
-
-	out, err := s.handleListMyForwardAuthApps(ctx, nil)
+	s := newPATServer(&fakePATQ{})
+	out, err := s.handleListMyTokenApps(patCtx(1), nil)
 	if err != nil {
-		t.Fatalf("handleListMyForwardAuthApps: %v", err)
+		t.Fatalf("handleListMyTokenApps: %v", err)
 	}
-	if len(out.Body) != 2 {
-		t.Fatalf("app count: want 2, got %d", len(out.Body))
+	want := []contract.TokenApp{
+		{ClientID: "oidc-only", DisplayName: "OIDC only", Kind: "oidc"},
+		{ClientID: "svc", DisplayName: "Service", Kind: "forward_auth"},
+		{ClientID: "wiki", DisplayName: "Wiki", Kind: "forward_auth"},
 	}
-	if app := out.Body[0]; app.ClientID != "svc" || app.DisplayName != "Service" {
-		t.Errorf("app identity: got %q / %q", app.ClientID, app.DisplayName)
+	if !reflect.DeepEqual(out.Body, want) {
+		t.Errorf("apps = %+v, want %+v", out.Body, want)
+	}
+}
+
+// OIDC and forward-auth apps can be selected; SAML, denied, duplicate and
+// empty selections are rejected.
+func TestHandleCreateMyToken_SelectedApps(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		clientIDs []string
+		ok        bool
+	}{
+		{"OIDC app", []string{"oidc-only"}, true},
+		{"forward-auth app", []string{"svc"}, true},
+		{"SAML app", []string{"saml-only"}, false},
+		{"unauthorized app", []string{"not-authorized"}, false},
+		{"duplicate", []string{"oidc-only", "oidc-only"}, false},
+		{"empty list", []string{}, false},
+	}
+	for _, tc := range cases {
+		q := &fakePATQ{}
+		_, err := createWith(newPATServer(q), "selected_apps", tc.clientIDs)
+		if tc.ok {
+			if err != nil {
+				t.Errorf("%s: %v", tc.name, err)
+			} else if len(q.apps) != len(tc.clientIDs) {
+				t.Errorf("%s: app rows = %+v", tc.name, q.apps)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("%s: expected error", tc.name)
+		} else if code := codeFromErr(t, err); code != "bad_request" {
+			t.Errorf("%s: code = %s, want bad_request", tc.name, code)
+		}
+		if len(q.rows) != 0 || len(q.apps) != 0 {
+			t.Errorf("%s: wrote rows=%d apps=%d", tc.name, len(q.rows), len(q.apps))
+		}
 	}
 }
 

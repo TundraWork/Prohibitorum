@@ -141,11 +141,12 @@ type PersonalAccessTokenCreated struct {
 	PAT   PersonalAccessTokenView `json:"pat"`
 }
 
-// MyForwardAuthApp is one forward-auth app the caller may grant to a PAT — the
-// candidate list for the PAT create picker.
-type MyForwardAuthApp struct {
+// TokenApp is one application the caller may list on a PAT — the candidate
+// list for the PAT create picker.
+type TokenApp struct {
 	ClientID    string `json:"clientId"`
 	DisplayName string `json:"displayName"`
+	Kind        string `json:"kind" enum:"oidc,forward_auth"`
 }
 
 // EnrollmentTarget is the public-safe identity of the target account for invite/reset.
@@ -502,11 +503,11 @@ var OperationRevokeMyToken = huma.Operation{
 	Summary:     "Revoke one of the caller's personal access tokens by id.",
 }
 
-var OperationListMyForwardAuthApps = huma.Operation{
-	OperationID: "listMyForwardAuthApps",
+var OperationListMyTokenApps = huma.Operation{
+	OperationID: "listMyTokenApps",
 	Method:      http.MethodGet,
-	Path:        "/me/forward-auth-apps",
-	Summary:     "List the forward-auth apps the caller can grant to a personal access token.",
+	Path:        "/me/token-apps",
+	Summary:     "List the OIDC and forward-auth apps the caller can list on a personal access token.",
 }
 
 var OperationPreviewEnrollment = huma.Operation{

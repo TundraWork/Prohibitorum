@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -170,7 +171,7 @@ func (s *Server) handleCreateMyToken(ctx context.Context, in *createMyTokenIn) (
 		}
 		allowed := make(map[string]bool, len(apps))
 		for _, app := range apps {
-			if app.Ref.Kind == appaccess.KindForwardAuth {
+			if _, ok := tokenAppKind(app.Ref.Kind); ok {
 				allowed[app.Ref.OIDCClientID] = true
 			}
 		}
@@ -239,31 +240,50 @@ func (s *Server) handleCreateMyToken(ctx context.Context, in *createMyTokenIn) (
 	return &createMyTokenOut{Body: contract.PersonalAccessTokenCreated{Token: raw, PAT: views[0]}}, nil
 }
 
-// ----- GET /me/forward-auth-apps -----------------------------------------
+// ----- GET /me/token-apps ------------------------------------------------
 
-type listMyFAAppsOut struct {
-	Body []contract.MyForwardAuthApp
+type listMyTokenAppsOut struct {
+	Body []contract.TokenApp
 }
 
-func (s *Server) handleListMyForwardAuthApps(ctx context.Context, _ *struct{}) (*listMyFAAppsOut, error) {
+// tokenAppKind maps an application kind to its TokenApp.Kind; kinds a token
+// cannot list (SAML) report false.
+func tokenAppKind(k appaccess.AppKind) (string, bool) {
+	switch k {
+	case appaccess.KindOIDC:
+		return "oidc", true
+	case appaccess.KindForwardAuth:
+		return "forward_auth", true
+	}
+	return "", false
+}
+
+func (s *Server) handleListMyTokenApps(ctx context.Context, _ *struct{}) (*listMyTokenAppsOut, error) {
 	sess := authn.SessionFromContext(ctx)
 	if sess == nil {
 		return nil, authErrToHuma(authn.ErrNoSession())
 	}
 	apps, err := s.listAllowedApps(ctx, sess.Account.ID)
 	if err != nil {
-		return nil, fmt.Errorf("handleListMyForwardAuthApps: %w", err)
+		return nil, fmt.Errorf("handleListMyTokenApps: %w", err)
 	}
-	out := make([]contract.MyForwardAuthApp, 0, len(apps))
+	out := make([]contract.TokenApp, 0, len(apps))
 	for _, app := range apps {
-		if app.Ref.Kind != appaccess.KindForwardAuth {
+		kind, ok := tokenAppKind(app.Ref.Kind)
+		if !ok {
 			continue
 		}
-		out = append(out, contract.MyForwardAuthApp{
-			ClientID: app.Ref.OIDCClientID, DisplayName: app.DisplayName,
+		out = append(out, contract.TokenApp{
+			ClientID: app.Ref.OIDCClientID, DisplayName: app.DisplayName, Kind: kind,
 		})
 	}
-	return &listMyFAAppsOut{Body: out}, nil
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].DisplayName != out[j].DisplayName {
+			return out[i].DisplayName < out[j].DisplayName
+		}
+		return out[i].ClientID < out[j].ClientID
+	})
+	return &listMyTokenAppsOut{Body: out}, nil
 }
 
 // ----- POST /me/tokens/revoke (sudo) -------------------------------------

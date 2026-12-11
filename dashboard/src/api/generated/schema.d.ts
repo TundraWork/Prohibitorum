@@ -727,23 +727,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/prohibitorum/me/forward-auth-apps": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List the forward-auth apps the caller can grant to a personal access token. */
-        get: operations["listMyForwardAuthApps"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/prohibitorum/me/preferences": {
         parameters: {
             query?: never;
@@ -790,6 +773,23 @@ export interface paths {
         put?: never;
         /** Revoke one of the caller's sessions by id; cannot target the current session. */
         post: operations["revokeMySession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/prohibitorum/me/token-apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the OIDC and forward-auth apps the caller can list on a personal access token. */
+        get: operations["listMyTokenApps"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1242,10 +1242,6 @@ export interface components {
             /** Format: int64 */
             limit: number;
         };
-        MyForwardAuthApp: {
-            clientId: string;
-            displayName: string;
-        };
         OIDCApplicationView: {
             accessRestricted: boolean;
             allowedScopes: string[] | null;
@@ -1472,6 +1468,12 @@ export interface components {
             /** @enum {string} */
             kind: "oidc" | "saml";
             returnTo?: string;
+        };
+        TokenApp: {
+            clientId: string;
+            displayName: string;
+            /** @enum {string} */
+            kind: "oidc" | "forward_auth";
         };
         UpdateAccountInBody: {
             attributes?: {
@@ -3042,35 +3044,6 @@ export interface operations {
             };
         };
     };
-    listMyForwardAuthApps: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MyForwardAuthApp"][] | null;
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PublicError"];
-                };
-            };
-        };
-    };
     getMyPreferences: {
         parameters: {
             query?: never;
@@ -3181,6 +3154,35 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicError"];
+                };
+            };
+        };
+    };
+    listMyTokenApps: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenApp"][] | null;
+                };
             };
             /** @description Error */
             default: {
