@@ -111,3 +111,22 @@ func TestValidateClaimAliases(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateClaimAliasesRejectsIdentityClaims: an alias cannot replace a
+// claim that identifies the user or carries their authorization, so the
+// display name (which the user edits) cannot become a verified email, a
+// username, a role or groups at the application (PHB-208). Display claims
+// and new names stay writable.
+func TestValidateClaimAliasesRejectsIdentityClaims(t *testing.T) {
+	for _, name := range []string{"email", "email_verified", "preferred_username", "username", "role", "groups", "attributes"} {
+		if validateClaimAliases(map[string]string{name: "name"}) == nil {
+			t.Errorf("alias %q <- name accepted", name)
+		}
+		if _, err := decodeClaimAliases([]byte(`{"` + name + `":"name"}`)); err == nil {
+			t.Errorf("stored alias %q <- name decoded", name)
+		}
+	}
+	if err := validateClaimAliases(map[string]string{"name": "preferred_username", "displayName": "email", "picture": "picture", "nickname": "name"}); err != nil {
+		t.Fatalf("display and new claim names must stay writable: %v", err)
+	}
+}

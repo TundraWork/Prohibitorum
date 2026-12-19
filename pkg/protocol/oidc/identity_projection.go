@@ -35,11 +35,20 @@ var (
 	claimAliasNamePattern   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 )
 
+// reservedClaimNames are the claims an alias may not write. An alias adds a
+// claim under a new name; it never replaces one that identifies the user or
+// carries their authorization, because its source can be the display name the
+// user edits freely: `email` (with `email_verified` still true),
+// `preferred_username`, `role` or `groups` taken from it would let any member
+// claim another identity at the application (PHB-208). Migration 062 removed
+// stored aliases with these names; decodeClaimAliases rejects them at issuance.
 var reservedClaimNames = map[string]struct{}{
 	"iss": {}, "sub": {}, "aud": {}, "exp": {}, "iat": {},
 	"auth_time": {}, "sid": {}, "amr": {}, "nonce": {},
 	"acr": {}, "at_hash": {}, "azp": {}, internalAccountClaim: {}, legacyAccountIDClaim: {},
 	"identities": {},
+	"email": {}, "email_verified": {}, "preferred_username": {}, "username": {},
+	"role": {}, "groups": {}, "attributes": {},
 }
 
 var aliasSources = map[string]struct{}{
