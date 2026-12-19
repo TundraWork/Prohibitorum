@@ -608,11 +608,11 @@ curl -X POST http://localhost:8080/api/prohibitorum/me/sudo/complete \
 
 ## Upstream OIDC Federation
 
-Federate sign-in to an upstream OIDC provider (Google Workspace, Okta, Keycloak, another Prohibitorum). Prohibitorum is the RP; the upstream is the OP. All three provisioning modes (`auto_provision`, `link_only`, `invite_only` — the last via `GET /enrollments/{token}/start-federation`) work end-to-end.
+Federate sign-in to an upstream OIDC provider (Google Workspace, Okta, Keycloak, another Prohibitorum). Prohibitorum is the RP; the upstream is the OP. All three provisioning modes (`auto_provision`, `link_only`, `invite_only` — the last via `POST /enrollments/{token}/start-federation`) work end-to-end.
 
 ### One-time setup (admin)
 
-Register an upstream IdP with `prohibitorum upstream-idp` or the admin API. For raw SQL, the client secret must be sealed with the helper in `pkg/federation/oidc/secret.go` — do not paste plaintext into the DB.
+Register an upstream IdP with `prohibitorum upstream-idp` or the admin API. `upstream-idp create` and `rotate-secret` read the client secret from `--client-secret-file <path>`, or from standard input with `--client-secret-file -` (a terminal gets a prompt that does not echo), so the secret never appears in the process list or shell history. For raw SQL, the client secret must be sealed with the helper in `pkg/federation/oidc/secret.go` — do not paste plaintext into the DB.
 
 > **At the upstream**, register both Prohibitorum redirect_uris in the upstream's OAuth client:
 > - `…/api/prohibitorum/auth/federation/{slug}/callback`    (sign-in)
@@ -645,7 +645,7 @@ Modes:
 
 | `mode`            | Behavior on first-seen `(iss, sub)`                              |
 |---|---|
-| `auto_provision`  | Create a local account from upstream claims, gated by `require_verified_email`, `allowed_domains`, and a username-collision check |
+| `auto_provision`  | Create a local account from upstream claims, gated by `require_verified_email`, `allowed_domains`, and a username-collision check. `allowed_domains` admits only addresses the upstream marks as verified, whatever `require_verified_email` says. |
 | `link_only`       | Reject with `403 link_required` — the user must link from a session they already hold |
 | `invite_only`     | Reject `/auth/federation/{slug}/login` directly. Accept the user only when they arrive bearing an admin-minted invite token via `/enrollments/{token}/start-federation`. See "Invite redemption". |
 
@@ -656,8 +656,8 @@ Some upstreams (GitHub OAuth Apps, most plain OAuth 2.0 servers) return no `id_t
 - The address of the userinfo endpoint comes from discovery (`userinfo_endpoint`) or manual configuration (`endpoints.userinfo`); if neither resolves a userinfo URL, the login fails.
 - The upstream subject is read from the `subjectClaim` provider config field (default `sub`). GitHub, whose userinfo carries a numeric `id` instead of a `sub`, works with `"subjectClaim": "id"` — integer values are converted to their exact decimal text.
 - `usernameClaim`, `displayNameClaim`, `emailClaim` and `pictureClaim` apply as usual. The avatar is taken directly from the userinfo response, not deferred.
-- No ID token means no upstream signature/nonce/audience binding for this login. What remains is PKCE S256, single-use state, and mix-up-resistance checks — the guarantee of a correctly implemented plain OAuth 2.0 client.
-- If the provider requires verified email (`requireVerifiedEmail=true`) and the upstream does not supply `email_verified`, the upstream's address counts as unverified and sign-in is rejected with `email_not_verified`. Providers like GitHub therefore need `requireVerifiedEmail=false` (or an adapter that always provides `email_verified`).
+- No ID token means no upstream signature/nonce/audience binding for this login. What remains is PKCE S256, single-use state, and mix-up-resistance checks — the guarantee of a correctly implemented plain OAuth 2.0 client. A provider with `pkceMethod=off` has no such fallback: its token response must carry an ID token, and one without fails the sign-in.
+- If the provider requires verified email (`requireVerifiedEmail=true`) and the upstream does not supply `email_verified`, the upstream's address counts as unverified and sign-in is rejected with `email_not_verified`. Providers like GitHub therefore need `requireVerifiedEmail=false` (or an adapter that always provides `email_verified`), and cannot use `allowedDomains` for `auto_provision`, since a domain list admits only verified addresses.
 - GitHub discovery at `https://github.com/login/oauth` publishes no `userinfo_endpoint` and its `claims_supported` lists neither username nor email: a GitHub provider additionally needs the manual `endpoints.userinfo` override pointing at `https://api.github.com/user` to be usable.
 
 ### Avatar fetch authentication
@@ -768,16 +768,21 @@ https://idp.example.com/enroll/<token>
 #    also offers local credentials (passkey / password+TOTP) when the invite
 #    is not provider-bound.
 
-# 3. User picks a provider; the page redirects to
-#    /api/prohibitorum/enrollments/<token>/start-federation?provider=<slug>
-curl -i "https://idp.example.com/api/prohibitorum/enrollments/<token>/start-federation?provider=google"
-# 302 Found
-# Referrer-Policy: no-referrer
-# Location: https://accounts.google.com/o/oauth2/v2/auth?...
+# 3. User picks a provider; the page POSTs to
+#    /api/prohibitorum/enrollments/<token>/start-federation and loads the
+#    address it answers. A GET is not routed and a cross-site POST is
+#    refused (403 cross_origin_request), so a link alone cannot start the
+#    flow in someone else's browser.
+curl -i -X POST "https://idp.example.com/api/prohibitorum/enrollments/<token>/start-federation" \
+  -H 'Content-Type: application/json' -d '{"provider":"google","returnTo":"/me"}'
+# 200 OK
+# Set-Cookie: __Host-prohibitorum_fed_state=...
+# {"redirect":"https://accounts.google.com/o/oauth2/v2/auth?..."}
 #
-# The Referrer-Policy header keeps the invite token out of the
-# upstream's referrer log (defense in depth — the token is also
-# short-TTL and single-use by atomic ConsumeInviteEnrollment).
+# The enrollment page is served with Referrer-Policy: no-referrer, which
+# keeps the invite token out of the upstream's referrer log (defense in
+# depth — the token is also short-TTL and single-use by atomic
+# ConsumeInviteEnrollment).
 
 # 4. After Google sign-in completes, callback to:
 #    /api/prohibitorum/auth/federation/google/callback?code=...&state=...&iss=...
@@ -801,7 +806,8 @@ Failure modes (each returns `403 invite_required` with no upstream hop — the f
 ```bash
 # Token is unknown / consumed / expired / wrong-intent / non-federated
 # (intent=invite, no provider given, and no expected_upstream_idp_slug):
-curl -i "https://idp.example.com/api/prohibitorum/enrollments/already-redeemed-token/start-federation?provider=google"
+curl -i -X POST "https://idp.example.com/api/prohibitorum/enrollments/already-redeemed-token/start-federation" \
+  -H 'Content-Type: application/json' -d '{"provider":"google"}'
 # 403 { "code": "invite_required" }
 ```
 
@@ -814,7 +820,7 @@ Notes:
 - A provider-bound invite must be redeemed through that provider. A provider-less invite lets the invitee choose any enabled `auto_provision` or `invite_only` IdP; `link_only` IdPs never create accounts and are rejected (`link_only_provision_denied`), and invitation creation refuses to bind one at all (`upstream_idp_link_only`).
 - `expected_upstream_idp_slug` is optional. An `intent='invite'` enrollment without it can also be redeemed through the local-credential enrollment flow, and `/start-federation` without `provider` rejects it as `invite_not_federated`.
 - Conversely, a provider-bound invite (i.e. `expected_upstream_idp_slug` set) CANNOT be redeemed via the local-credential enrollment path until the provider identity is verified: both `/enrollments/{token}/register/begin` and `/register/complete` reject with `403 enrollment_federation_required` while no verified snapshot sits on the invite.
-- When the invite requires a local credential (`require_local_credential`, or the bound provider has sign-in off), verification stores the identity snapshot on the invite and returns `{"redirect":"/enroll/<token>"}` (302 for OIDC/Steam callbacks, JSON for the VRChat flow verify) — no account, no session. The invitee then completes with a passkey or password+TOTP; that transaction creates the account, the credential, and the confirmed identity together, consuming the invite only then.
+- When the invite requires a local credential (`require_local_credential`, or the bound provider has sign-in off), verification stores the identity snapshot on the invite and returns `{"redirect":"/enroll/<token>"}` (302 for OIDC/Steam callbacks, JSON for the VRChat flow verify) — no account, no session. The invitee then completes with a passkey or password+TOTP; that transaction creates the account, the credential, and the confirmed identity together, consuming the invite only then. The snapshot belongs to the browser that verified it: the callback gives that browser an invite-identity cookie, and the enrollment preview and completion from any other browser treat the invite as unverified (a provider-bound invite then needs verifying again; an unbound one completes without the identity).
 
 ### Listing linked identities
 
@@ -890,7 +896,7 @@ Refuses (`400 last_sign_in_method`) when the identity being removed is the accou
 - **Refresh upstream tokens.** Prohibitorum does not store the upstream refresh token. Federated users re-authenticate by hitting `/login` again.
 - **Upstream sign-out propagation.** Logging out of Prohibitorum does not log the user out of the upstream OP. Back-channel logout is not implemented.
 
-Custom claim-name overrides (`username_claim` / `display_name_claim` / `email_claim` on `upstream_idp`) are honored end-to-end. Defaults are the OIDC standard names (`preferred_username` / `name` / `email`); override only when the upstream ships claims under non-standard keys (e.g. Microsoft Entra ID's `upn`). A name is matched against the claim keys as spelled first; when no claim carries that exact name, it is evaluated as a [gjson](https://github.com/tidwall/gjson) path, so a value nested inside another claim is addressable (`avatar.large`, `emails.0.email`). Numbers and booleans at the end of a path become text (`67890`, `true`); objects, arrays and null read as absent.
+Custom claim-name overrides (`username_claim` / `display_name_claim` / `email_claim` on `upstream_idp`) are honored end-to-end. Defaults are the OIDC standard names (`preferred_username` / `name` / `email`); override only when the upstream ships claims under non-standard keys (e.g. Microsoft Entra ID's `upn`). `email_verified` speaks only for the standard `email` claim, so an address read through any other `email_claim` counts as unverified: such a provider cannot pass `require_verified_email` or `allowed_domains`, and its addresses are never added to an account as verified. A name is matched against the claim keys as spelled first; when no claim carries that exact name, it is evaluated as a [gjson](https://github.com/tidwall/gjson) path, so a value nested inside another claim is addressable (`avatar.large`, `emails.0.email`). Numbers and booleans at the end of a path become text (`67890`, `true`); objects, arrays and null read as absent.
 
 ## OIDC OP
 

@@ -126,7 +126,7 @@ export function readOidcProviderConfig(
       "client_secret_post",
       "none",
     ] as const) ||
-    !isOneOf(value.pkceMethod, ["S256", "plain", "off"] as const) ||
+    !isOneOf(value.pkceMethod, ["S256", "off"] as const) ||
     (value.responseType !== undefined &&
       !isOneOf(value.responseType, [
         "code",

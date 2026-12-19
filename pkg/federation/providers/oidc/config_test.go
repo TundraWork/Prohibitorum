@@ -29,7 +29,11 @@ func TestConfigRejectsInvalidSchemaAndCombinations(t *testing.T) {
 			c["tokenAuthMethod"] = "client_secret_basic"
 		}},
 		{"manual discovery auth", func(c map[string]any) { c["configurationMode"] = "manual" }},
-		{"public plain", func(c map[string]any) { c["tokenAuthMethod"] = "none"; c["pkceMethod"] = "plain" }},
+		{"plain", func(c map[string]any) { c["pkceMethod"] = "plain" }},
+		{"off without ID token verification", func(c map[string]any) {
+			c["pkceMethod"] = "off"
+			c["endpoints"] = map[string]any{"authorization": nil, "token": nil, "userinfo": "https://issuer.example/userinfo", "jwks": "none"}
+		}},
 		{"public off", func(c map[string]any) { c["tokenAuthMethod"] = "none"; c["pkceMethod"] = "off" }},
 		{"null boolean", func(c map[string]any) { c["allowPrivateNetwork"] = nil }},
 		{"empty endpoint", func(c map[string]any) { c["endpoints"].(map[string]any)["token"] = "" }},
@@ -365,5 +369,31 @@ func TestResolveConfigRejectsDiscoveredIssuerMismatch(t *testing.T) {
 	c.AllowPrivateNetwork = true
 	if _, err := ResolveConfig(context.Background(), c); err == nil {
 		t.Fatal("accepted mismatched discovery issuer")
+	}
+}
+
+// TestConfigPrivateNetworkKeepsPlaintextPrivate covers PHB-275 at save time:
+// allowPrivateNetwork admits an http endpoint only on a private address, so a
+// public IP literal over http is refused (a public host name is refused when
+// it is dialed).
+func TestConfigPrivateNetworkKeepsPlaintextPrivate(t *testing.T) {
+	for _, test := range []struct {
+		issuer string
+		ok     bool
+	}{
+		{"http://10.0.0.5/realms/corp", true},
+		{"http://127.0.0.1:8080", true},
+		{"http://[fd00::5]/", true},
+		{"http://idp.corp.internal/", true},
+		{"https://203.0.114.7/", true},
+		{"http://8.8.8.8/", false},
+		{"http://[2606:4700::1111]/", false},
+	} {
+		c := testConfig(t)
+		c.AllowPrivateNetwork = true
+		c.IssuerURL = test.issuer
+		if err := validateConfig(c); (err == nil) != test.ok {
+			t.Errorf("issuer %s: err = %v, want ok=%v", test.issuer, err, test.ok)
+		}
 	}
 }

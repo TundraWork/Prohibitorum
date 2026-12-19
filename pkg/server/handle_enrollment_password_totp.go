@@ -47,6 +47,7 @@ func (s *Server) handleEnrollmentPasswordTOTPVerifyHTTP(w http.ResponseWriter, r
 		writeAuthErr(w, err)
 		return
 	}
+	*e = inviteSnapshotFor(*e, s.inviteIdentityToken(r))
 	if e.Intent == enrollment.IntentBootstrap {
 		writeAuthErr(w, authn.ErrEnrollmentMethodNotAllowed())
 		return
@@ -148,6 +149,7 @@ func (s *Server) handleEnrollmentPasswordTOTPVerifyHTTP(w http.ResponseWriter, r
 		writeAuthErr(w, err)
 		return
 	}
+	*consumed = inviteSnapshotFor(*consumed, s.inviteIdentityToken(r))
 	// Belt-and-suspenders: reject bootstrap here too, in case a stash predates a
 	// policy change. The tx rolls back the already-consumed enrollment.
 	if consumed.Intent == enrollment.IntentBootstrap {

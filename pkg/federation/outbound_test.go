@@ -33,11 +33,14 @@ func hardenedHTTPClientWithTLS(allowPrivate bool, maxBytes int64, tlsConf *tls.C
 		panic("federation: outbound transport is not userAgentTransport")
 	}
 	if tr, ok := ua.base.(cappingTransport); ok {
-		if ht, ok := tr.base.(*http.Transport); ok {
-			ht.TLSClientConfig = tlsConf
+		if marking, ok := tr.base.(plaintextMarkingTransport); ok {
+			if ht, ok := marking.base.(*http.Transport); ok {
+				ht.TLSClientConfig = tlsConf
+				return c
+			}
 		}
 	}
-	return c
+	panic("federation: outbound transport layers changed")
 }
 
 // TestHardenedClient_RejectsHTTPDowngrade asserts that an HTTPS request the
@@ -434,7 +437,7 @@ func TestScreenDialControl_AllowsPublicBlocksPrivate(t *testing.T) {
 	screen := screenDialControl(allow)
 	allowed := []string{"8.8.8.8:443", "[2606:4700:4700::1111]:443"}
 	for _, addr := range allowed {
-		if err := screen("tcp", addr, nil); err != nil {
+		if err := screen(context.Background(), "tcp", addr, nil); err != nil {
 			t.Errorf("screen(%q) production: unexpected block %v", addr, err)
 		}
 	}
@@ -458,7 +461,7 @@ func TestScreenDialControl_AllowsPublicBlocksPrivate(t *testing.T) {
 		"[::ffff:10.0.0.1]:443",  // v4-mapped private — blocked in production
 	}
 	for _, addr := range blocked {
-		if err := screen("tcp", addr, nil); err == nil {
+		if err := screen(context.Background(), "tcp", addr, nil); err == nil {
 			t.Errorf("screen(%q) production: expected block, got nil", addr)
 		}
 	}
@@ -482,7 +485,7 @@ func TestScreenDialControl_PrivateModePermitsRFC1918ULA(t *testing.T) {
 		"8.8.8.8:443",   // public still allowed
 	}
 	for _, addr := range allowed {
-		if err := screen("tcp", addr, nil); err != nil {
+		if err := screen(context.Background(), "tcp", addr, nil); err != nil {
 			t.Errorf("screen(%q) private: unexpected block %v", addr, err)
 		}
 	}
@@ -499,7 +502,7 @@ func TestScreenDialControl_PrivateModePermitsRFC1918ULA(t *testing.T) {
 		"[::ffff:169.254.169.254]:443", // v4-mapped metadata still blocked
 	}
 	for _, addr := range stillBlocked {
-		if err := screen("tcp", addr, nil); err == nil {
+		if err := screen(context.Background(), "tcp", addr, nil); err == nil {
 			t.Errorf("screen(%q) private: expected block, got nil", addr)
 		}
 	}
@@ -511,7 +514,7 @@ func TestScreenDialControl_PrivateModePermitsRFC1918ULA(t *testing.T) {
 func TestScreenDialControl_UnconditionalMetadataRejection(t *testing.T) {
 	for _, allowPrivate := range []bool{false, true} {
 		screen := screenDialControl(allowPrivate)
-		if err := screen("tcp", "169.254.169.254:80", nil); err == nil {
+		if err := screen(context.Background(), "tcp", "169.254.169.254:80", nil); err == nil {
 			t.Errorf("metadata address reached in allowPrivate=%v; must always be blocked", allowPrivate)
 		}
 	}
@@ -522,7 +525,7 @@ func TestScreenDialControl_UnconditionalMetadataRejection(t *testing.T) {
 // Control runs after DNS resolution — but must not silently pass).
 func TestScreenDialControl_RejectsNonIPLiteral(t *testing.T) {
 	screen := screenDialControl(false)
-	if err := screen("tcp", "example.com:443", nil); err == nil {
+	if err := screen(context.Background(), "tcp", "example.com:443", nil); err == nil {
 		t.Error("screen accepted a non-IP literal; want fail-closed")
 	}
 }
@@ -686,8 +689,8 @@ func TestHardenedClient_BlocksPublicToPrivateRedirect(t *testing.T) {
 	// reachable. The redirect target is resolved through the steering
 	// resolver and blocked at the dial screen.
 	dialer := &net.Dialer{
-		Timeout: 5 * time.Second,
-		Control: screenDialControl(true),
+		Timeout:        5 * time.Second,
+		ControlContext: screenDialControl(true),
 	}
 	transport := &http.Transport{
 		DialContext:         screenedDialContext(true, res, dialer.DialContext),
@@ -818,5 +821,46 @@ func TestSetOutboundUserAgent(t *testing.T) {
 	}
 	if fallback == "Prohibitorum/" {
 		t.Errorf("fallback UA = %q, want a version after the slash", fallback)
+	}
+}
+
+// TestHardenedClient_PrivateModeKeepsPlaintextOnPrivateAddresses covers
+// PHB-275: allow_private_network admits http, but only to a private address;
+// a public host over http is refused before any connection, so the client
+// secret and the JWKS never cross the internet unencrypted.
+func TestHardenedClient_PrivateModeKeepsPlaintextOnPrivateAddresses(t *testing.T) {
+	res := dnsSteeringResolver{answers: map[string][]string{
+		"login.example.test":    {"8.8.8.8"},
+		"internal.example.test": {"10.0.0.1"},
+	}}
+	base := func(context.Context, string, string) (net.Conn, error) { return nil, errScreenedDialBaseReached }
+	client := &http.Client{Transport: plaintextMarkingTransport{base: &http.Transport{
+		DialContext: screenedDialContext(true, res, base),
+	}}}
+	for _, test := range []struct {
+		url     string
+		reached bool
+	}{
+		{"http://login.example.test/token", false},
+		{"https://login.example.test/token", true},
+		{"http://internal.example.test/token", true},
+	} {
+		_, err := client.Get(test.url)
+		if reached := errors.Is(err, errScreenedDialBaseReached); reached != test.reached {
+			t.Errorf("%s: dial reached = %v, want %v (err %v)", test.url, reached, test.reached, err)
+		}
+	}
+
+	// An IP literal is screened by the dialer's control hook with the same rule.
+	screen := screenDialControl(true)
+	plaintext := context.WithValue(context.Background(), plaintextKey{}, true)
+	if err := screen(plaintext, "tcp", "8.8.8.8:80", nil); err == nil {
+		t.Error("plaintext dial to a public IP literal allowed in private mode")
+	}
+	if err := screen(plaintext, "tcp", "10.0.0.1:80", nil); err != nil {
+		t.Errorf("plaintext dial to a private IP literal refused: %v", err)
+	}
+	if err := screen(context.Background(), "tcp", "8.8.8.8:443", nil); err != nil {
+		t.Errorf("TLS dial to a public IP refused: %v", err)
 	}
 }

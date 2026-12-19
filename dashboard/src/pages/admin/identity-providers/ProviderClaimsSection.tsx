@@ -218,8 +218,8 @@ export function ProviderClaimsSection({ provider }: { provider: Provider }) {
                     })}
                     description={
                       <Trans id="admin.federation.claims.domains.hint">
-                        Only email addresses on these domains are accepted.
-                        Leave empty to accept all domains.
+                        Only verified email addresses on these domains are
+                        accepted. Leave empty to accept all domains.
                       </Trans>
                     }
                     emptyText={t({

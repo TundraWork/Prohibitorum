@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 type Options struct{}
@@ -943,6 +945,110 @@ func upstreamCLIConfig(
 // HTTP handlers (handle_admin_upstream_idps.go) and share the SAME db queries
 // and the SAME AES-GCM sealing path (federation.SealProviderSecret, with AAD
 // bound to the row id + key version). Net-new: there was no upstream-idp CLI before.
+// upstreamUpdateFlags holds the values of `upstream-idp update`; only the
+// ones whose flag was given are applied.
+type upstreamUpdateFlags struct {
+	Slug, DisplayName, Mode                                   string
+	IssuerURL, ClientID                                       string
+	Scopes, AllowedDomains                                    []string
+	UsernameClaim, DisplayNameClaim, EmailClaim, PictureClaim string
+	RequireVerifiedEmail, AllowPrivateNetwork                 bool
+	AuthenticateAvatarFetch, AllowSignIn                      bool
+}
+
+// upstreamConfigFlags are the flags that write the OIDC provider config.
+var upstreamConfigFlags = []string{
+	"issuer-url", "client-id", "scope", "allowed-domain", "username-claim", "display-name-claim",
+	"email-claim", "picture-claim", "require-verified-email", "allow-private-network", "authenticate-avatar-fetch",
+}
+
+// mergeUpstreamCLIConfig applies the config flags that were given to a stored
+// provider config and validates the result. A protocol without CLI-editable
+// config keeps its stored config and refuses config flags.
+func mergeUpstreamCLIConfig(protocol string, stored json.RawMessage, changed func(string) bool, v upstreamUpdateFlags) (json.RawMessage, error) {
+	if protocol != federationoidc.Protocol {
+		for _, flag := range upstreamConfigFlags {
+			if changed(flag) {
+				return nil, fmt.Errorf("--%s is not valid for %s providers", flag, protocol)
+			}
+		}
+		return stored, nil
+	}
+	var config federationoidc.Config
+	if err := json.Unmarshal(stored, &config); err != nil {
+		return nil, fmt.Errorf("stored config: %w", err)
+	}
+	set := func(flag string, apply func()) {
+		if changed(flag) {
+			apply()
+		}
+	}
+	set("issuer-url", func() { config.IssuerURL = v.IssuerURL })
+	set("client-id", func() { config.ClientID = v.ClientID })
+	set("scope", func() { config.Scopes = v.Scopes })
+	set("allowed-domain", func() { config.AllowedDomains = v.AllowedDomains })
+	set("username-claim", func() { config.UsernameClaim = v.UsernameClaim })
+	set("display-name-claim", func() { config.DisplayNameClaim = v.DisplayNameClaim })
+	set("email-claim", func() { config.EmailClaim = v.EmailClaim })
+	set("picture-claim", func() { config.PictureClaim = v.PictureClaim })
+	set("require-verified-email", func() { config.RequireVerifiedEmail = v.RequireVerifiedEmail })
+	set("allow-private-network", func() { config.AllowPrivateNetwork = v.AllowPrivateNetwork })
+	set("authenticate-avatar-fetch", func() { config.AuthenticateAvatarFetch = v.AuthenticateAvatarFetch })
+	raw, err := json.Marshal(config)
+	if err != nil {
+		return nil, err
+	}
+	definition, err := upstreamCLIDefinition(protocol)
+	if err != nil {
+		return nil, err
+	}
+	if err := definition.ValidateConfig(raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// clientSecretFileUsage is the help text of --client-secret-file. The secret
+// is never a command-line value: argv shows in the process list, shell
+// history and container exec audit logs before it is sealed (PHB-263).
+const clientSecretFileUsage = "File holding the upstream client secret or Steam Web API key (required; sealed at rest). - reads standard input, prompting without echo on a terminal."
+
+// maxClientSecretBytes bounds what readClientSecret reads.
+const maxClientSecretBytes = 64 << 10
+
+// readClientSecret reads the secret --client-secret-file names: a file, or
+// stdin for "-", where a terminal gets a prompt that does not echo. One
+// trailing line ending is dropped, as a file or a heredoc ends with one.
+func readClientSecret(path string, stdin *os.File) ([]byte, error) {
+	var raw []byte
+	var err error
+	switch {
+	case path == "-" && term.IsTerminal(int(stdin.Fd())):
+		fmt.Fprint(os.Stderr, "Client secret: ")
+		raw, err = term.ReadPassword(int(stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+	case path == "-":
+		raw, err = io.ReadAll(io.LimitReader(stdin, maxClientSecretBytes+1))
+	default:
+		var f *os.File
+		if f, err = os.Open(path); err == nil {
+			raw, err = io.ReadAll(io.LimitReader(f, maxClientSecretBytes+1))
+			f.Close()
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxClientSecretBytes {
+		return nil, fmt.Errorf("the client secret is longer than %d bytes", maxClientSecretBytes)
+	}
+	raw = bytes.TrimSuffix(bytes.TrimSuffix(raw, []byte("\n")), []byte("\r"))
+	if len(raw) == 0 {
+		return nil, errors.New("the client secret is empty")
+	}
+	return raw, nil
+}
+
 func addUpstreamIDPCommands(root *cobra.Command) {
 	upstreamCmd := &cobra.Command{
 		Use:   "upstream-idp",
@@ -956,7 +1062,7 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 		uProtocol        string
 		uIssuerURL       string
 		uClientID        string
-		uClientSecret    string
+		uSecretFile      string
 		uScopes          []string
 		uMode            string
 		uAllowedDomain   []string
@@ -974,21 +1080,31 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 		Short: "Register a new upstream identity provider (secret is AES-GCM sealed at rest)",
 		Run: func(cmd *cobra.Command, _ []string) {
 			ctx := context.Background()
-			if uSlug == "" || uDisplayName == "" || uClientSecret == "" || uMode == "" {
-				log.Fatalf("--slug, --display-name, --client-secret, --mode are all required")
+			if uSlug == "" || uDisplayName == "" || uSecretFile == "" || uMode == "" {
+				log.Fatalf("--slug, --display-name, --client-secret-file, --mode are all required")
 			}
 			if uSlug == federation.ReservedSlug {
 				log.Fatalf("--slug %q is reserved for built-in routes; choose another slug", uSlug)
 			}
+			// --require-verified-email defaults on, which only an OIDC
+			// provider can honour; other protocols reject it when named.
+			requireVerified := uRequireVerEml
+			if uProtocol != federationoidc.Protocol && !cmd.Flags().Changed("require-verified-email") {
+				requireVerified = false
+			}
 			configRaw, definition, err := upstreamCLIConfig(
 				uProtocol, uIssuerURL, uClientID, uScopes, uAllowedDomain,
 				uUsernameClaim, uDisplayClaim, uEmailClaim, uPictureClaim,
-				uRequireVerEml, uAllowPrivate, uAuthAvatarFetch,
+				requireVerified, uAllowPrivate, uAuthAvatarFetch,
 			)
 			if err != nil {
 				log.Fatalf("upstream-idp create: config: %v", err)
 			}
-			if err := definition.ValidateSecret(configRaw, []byte(uClientSecret)); err != nil {
+			clientSecret, err := readClientSecret(uSecretFile, os.Stdin)
+			if err != nil {
+				log.Fatalf("upstream-idp create: secret: %v", err)
+			}
+			if err := definition.ValidateSecret(configRaw, clientSecret); err != nil {
 				log.Fatalf("upstream-idp create: secret: %v", err)
 			}
 			keyVer, dek := mustCurrentDEK()
@@ -1006,7 +1122,7 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 			if err != nil {
 				log.Fatalf("upstream-idp create: insert: %v", err)
 			}
-			sealed, err := federation.SealProviderSecret(dek, []byte(uClientSecret), row.ID, keyVer)
+			sealed, err := federation.SealProviderSecret(dek, clientSecret, row.ID, keyVer)
 			if err != nil {
 				_ = q.DeleteUpstreamIDP(ctx, row.ID)
 				log.Fatalf("upstream-idp create: seal: %v", err)
@@ -1026,7 +1142,7 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 	createUpstreamCmd.Flags().StringVar(&uProtocol, "protocol", federationoidc.Protocol, "Provider protocol: oidc or steam.")
 	createUpstreamCmd.Flags().StringVar(&uIssuerURL, "issuer-url", "", "OIDC issuer URL (required).")
 	createUpstreamCmd.Flags().StringVar(&uClientID, "client-id", "", "OAuth client_id at the upstream (required).")
-	createUpstreamCmd.Flags().StringVar(&uClientSecret, "client-secret", "", "OAuth client secret at the upstream (required; sealed at rest).")
+	createUpstreamCmd.Flags().StringVar(&uSecretFile, "client-secret-file", "", clientSecretFileUsage)
 	createUpstreamCmd.Flags().StringArrayVar(&uScopes, "scope", nil, "Requested scope (repeatable; defaults to openid,email,profile).")
 	createUpstreamCmd.Flags().StringVar(&uMode, "mode", "", "Provisioning mode: auto_provision, invite_only or link_only (required).")
 	createUpstreamCmd.Flags().BoolVar(&uAllowSignIn, "allow-sign-in", true, "Whether this provider can back a login button (default: on; off for vrchat).")
@@ -1035,8 +1151,8 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 	createUpstreamCmd.Flags().StringVar(&uDisplayClaim, "display-name-claim", "", "Claim to map to display name (default name).")
 	createUpstreamCmd.Flags().StringVar(&uEmailClaim, "email-claim", "", "Claim to map to email (default email).")
 	createUpstreamCmd.Flags().StringVar(&uPictureClaim, "picture-claim", "", "Claim to map to avatar picture URL (default picture).")
-	createUpstreamCmd.Flags().BoolVar(&uRequireVerEml, "require-verified-email", false, "Require email_verified=true from the upstream.")
-	createUpstreamCmd.Flags().BoolVar(&uAllowPrivate, "allow-private-network", false, "Allow private-network OIDC endpoints.")
+	createUpstreamCmd.Flags().BoolVar(&uRequireVerEml, "require-verified-email", true, "Require email_verified=true from the upstream (OIDC only).")
+	createUpstreamCmd.Flags().BoolVar(&uAllowPrivate, "allow-private-network", false, "Allow private-network OIDC endpoints (RFC1918, ULA, loopback); plain http only to those addresses.")
 	createUpstreamCmd.Flags().BoolVar(&uAuthAvatarFetch, "authenticate-avatar-fetch", false, "Send the access token as a Bearer header when fetching the avatar picture, to whatever URL the upstream returns.")
 	upstreamCmd.AddCommand(createUpstreamCmd)
 
@@ -1064,55 +1180,44 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 	}
 	upstreamCmd.AddCommand(listUpstreamCmd)
 
-	// update (config only; secret untouched — use rotate-secret)
-	var (
-		upSlug            string
-		upDisplayName     string
-		upIssuerURL       string
-		upClientID        string
-		upScopes          []string
-		upMode            string
-		upAllowedDomain   []string
-		upUsernameClaim   string
-		upDisplayClaim    string
-		upEmailClaim      string
-		upPictureClaim    string
-		upRequireVerEml   bool
-		upAllowPrivate    bool
-		upAuthAvatarFetch bool
-		upAllowSignIn     bool
-	)
+	// update (config only; secret untouched — use rotate-secret). Only the
+	// flags named on the command line change; everything else keeps its
+	// stored value.
+	var up upstreamUpdateFlags
 	updateUpstreamCmd := &cobra.Command{
 		Use:   "update",
-		Short: "Update an upstream IdP's config (full-replace; secret untouched)",
+		Short: "Change an upstream IdP's config (only the flags given; secret untouched)",
 		Run: func(cmd *cobra.Command, _ []string) {
 			ctx := context.Background()
-			if upSlug == "" || upDisplayName == "" || upMode == "" {
-				log.Fatalf("--slug, --display-name, --mode are required (full-replace update)")
+			if up.Slug == "" {
+				log.Fatalf("--slug is required")
 			}
 			q, conn := mustOpenDB(ctx)
 			defer conn.Close()
-			existing, err := q.GetUpstreamIDPBySlugAny(ctx, upSlug)
+			existing, err := q.GetUpstreamIDPBySlugAny(ctx, up.Slug)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
-					log.Fatalf("upstream-idp update: IdP %q not found", upSlug)
+					log.Fatalf("upstream-idp update: IdP %q not found", up.Slug)
 				}
 				log.Fatalf("upstream-idp update: lookup: %v", err)
 			}
-			configRaw, _, err := upstreamCLIConfig(
-				existing.Protocol, upIssuerURL, upClientID, upScopes, upAllowedDomain,
-				upUsernameClaim, upDisplayClaim, upEmailClaim, upPictureClaim,
-				upRequireVerEml, upAllowPrivate, upAuthAvatarFetch,
-			)
+			changed := cmd.Flags().Changed
+			configRaw, err := mergeUpstreamCLIConfig(existing.Protocol, existing.ProviderConfig, changed, up)
 			if err != nil {
 				log.Fatalf("upstream-idp update: config: %v", err)
 			}
-			allowSignIn := existing.AllowSignIn
-			if cmd.Flags().Changed("allow-sign-in") {
-				allowSignIn = upAllowSignIn
+			displayName, mode, allowSignIn := existing.DisplayName, existing.Mode, existing.AllowSignIn
+			if changed("display-name") {
+				displayName = up.DisplayName
+			}
+			if changed("mode") {
+				mode = up.Mode
+			}
+			if changed("allow-sign-in") {
+				allowSignIn = up.AllowSignIn
 			}
 			updated, err := q.UpdateUpstreamIDPConfig(ctx, db.UpdateUpstreamIDPConfigParams{
-				Slug: upSlug, DisplayName: upDisplayName, Mode: upMode, ProviderConfig: configRaw, AllowSignIn: allowSignIn,
+				Slug: up.Slug, DisplayName: displayName, Mode: mode, ProviderConfig: configRaw, AllowSignIn: allowSignIn,
 			})
 			if err != nil {
 				log.Fatalf("upstream-idp update: %v", err)
@@ -1120,35 +1225,39 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 			fmt.Printf("Updated upstream IdP %q (protocol=%s, mode=%s)\n", updated.Slug, updated.Protocol, updated.Mode)
 		},
 	}
-	updateUpstreamCmd.Flags().StringVar(&upSlug, "slug", "", "Slug of the IdP to update (required).")
-	updateUpstreamCmd.Flags().StringVar(&upDisplayName, "display-name", "", "Human-readable IdP name (required).")
-	updateUpstreamCmd.Flags().StringVar(&upIssuerURL, "issuer-url", "", "OIDC issuer URL (required).")
-	updateUpstreamCmd.Flags().StringVar(&upClientID, "client-id", "", "OAuth client_id at the upstream (required).")
-	updateUpstreamCmd.Flags().StringArrayVar(&upScopes, "scope", nil, "Requested scope (repeatable; defaults to openid,email,profile).")
-	updateUpstreamCmd.Flags().StringVar(&upMode, "mode", "", "Provisioning mode: auto_provision, invite_only or link_only (required).")
-	updateUpstreamCmd.Flags().BoolVar(&upAllowSignIn, "allow-sign-in", true, "Whether this provider can back a login button (default: keep current value).")
-	updateUpstreamCmd.Flags().StringArrayVar(&upAllowedDomain, "allowed-domain", nil, "Restrict to these email domains (repeatable).")
-	updateUpstreamCmd.Flags().StringVar(&upUsernameClaim, "username-claim", "", "Claim to map to username (default preferred_username).")
-	updateUpstreamCmd.Flags().StringVar(&upDisplayClaim, "display-name-claim", "", "Claim to map to display name (default name).")
-	updateUpstreamCmd.Flags().StringVar(&upEmailClaim, "email-claim", "", "Claim to map to email (default email).")
-	updateUpstreamCmd.Flags().StringVar(&upPictureClaim, "picture-claim", "", "Claim to map to avatar picture URL (default picture).")
-	updateUpstreamCmd.Flags().BoolVar(&upAuthAvatarFetch, "authenticate-avatar-fetch", false, "Send the access token as a Bearer header when fetching the avatar picture, to whatever URL the upstream returns.")
-	updateUpstreamCmd.Flags().BoolVar(&upRequireVerEml, "require-verified-email", false, "Require email_verified=true from the upstream.")
-	updateUpstreamCmd.Flags().BoolVar(&upAllowPrivate, "allow-private-network", false, "Allow private-network OIDC endpoints.")
+	updateUpstreamCmd.Flags().StringVar(&up.Slug, "slug", "", "Slug of the IdP to update (required).")
+	updateUpstreamCmd.Flags().StringVar(&up.DisplayName, "display-name", "", "Human-readable IdP name.")
+	updateUpstreamCmd.Flags().StringVar(&up.IssuerURL, "issuer-url", "", "OIDC issuer URL.")
+	updateUpstreamCmd.Flags().StringVar(&up.ClientID, "client-id", "", "OAuth client_id at the upstream.")
+	updateUpstreamCmd.Flags().StringArrayVar(&up.Scopes, "scope", nil, "Requested scope (repeatable; replaces the stored list).")
+	updateUpstreamCmd.Flags().StringVar(&up.Mode, "mode", "", "Provisioning mode: auto_provision, invite_only or link_only.")
+	updateUpstreamCmd.Flags().BoolVar(&up.AllowSignIn, "allow-sign-in", true, "Whether this provider can back a login button.")
+	updateUpstreamCmd.Flags().StringArrayVar(&up.AllowedDomains, "allowed-domain", nil, "Restrict to these email domains (repeatable; replaces the stored list).")
+	updateUpstreamCmd.Flags().StringVar(&up.UsernameClaim, "username-claim", "", "Claim to map to username.")
+	updateUpstreamCmd.Flags().StringVar(&up.DisplayNameClaim, "display-name-claim", "", "Claim to map to display name.")
+	updateUpstreamCmd.Flags().StringVar(&up.EmailClaim, "email-claim", "", "Claim to map to email.")
+	updateUpstreamCmd.Flags().StringVar(&up.PictureClaim, "picture-claim", "", "Claim to map to avatar picture URL.")
+	updateUpstreamCmd.Flags().BoolVar(&up.AuthenticateAvatarFetch, "authenticate-avatar-fetch", false, "Send the access token as a Bearer header when fetching the avatar picture, to whatever URL the upstream returns.")
+	updateUpstreamCmd.Flags().BoolVar(&up.RequireVerifiedEmail, "require-verified-email", true, "Require email_verified=true from the upstream.")
+	updateUpstreamCmd.Flags().BoolVar(&up.AllowPrivateNetwork, "allow-private-network", false, "Allow private-network OIDC endpoints (RFC1918, ULA, loopback); plain http only to those addresses.")
 	upstreamCmd.AddCommand(updateUpstreamCmd)
 
 	// rotate-secret (re-seal a new secret under the current DEK)
 	var (
-		rSlug   string
-		rSecret string
+		rSlug       string
+		rSecretFile string
 	)
 	rotateUpstreamCmd := &cobra.Command{
 		Use:   "rotate-secret",
 		Short: "Replace an upstream IdP's sealed client secret",
 		Run: func(_ *cobra.Command, _ []string) {
 			ctx := context.Background()
-			if rSlug == "" || rSecret == "" {
-				log.Fatalf("--slug and --client-secret are required")
+			if rSlug == "" || rSecretFile == "" {
+				log.Fatalf("--slug and --client-secret-file are required")
+			}
+			rSecret, err := readClientSecret(rSecretFile, os.Stdin)
+			if err != nil {
+				log.Fatalf("upstream-idp rotate-secret: secret: %v", err)
 			}
 			keyVer, dek := mustCurrentDEK()
 			q, conn := mustOpenDB(ctx)
@@ -1165,10 +1274,10 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 			if err != nil {
 				log.Fatalf("upstream-idp rotate-secret: protocol: %v", err)
 			}
-			if err := definition.ValidateSecret(row.ProviderConfig, []byte(rSecret)); err != nil {
+			if err := definition.ValidateSecret(row.ProviderConfig, rSecret); err != nil {
 				log.Fatalf("upstream-idp rotate-secret: secret: %v", err)
 			}
-			sealed, err := federation.SealProviderSecret(dek, []byte(rSecret), row.ID, keyVer)
+			sealed, err := federation.SealProviderSecret(dek, rSecret, row.ID, keyVer)
 			if err != nil {
 				log.Fatalf("upstream-idp rotate-secret: seal: %v", err)
 			}
@@ -1182,7 +1291,7 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 		},
 	}
 	rotateUpstreamCmd.Flags().StringVar(&rSlug, "slug", "", "Slug of the IdP (required).")
-	rotateUpstreamCmd.Flags().StringVar(&rSecret, "client-secret", "", "New upstream client secret (required; sealed at rest).")
+	rotateUpstreamCmd.Flags().StringVar(&rSecretFile, "client-secret-file", "", clientSecretFileUsage)
 	upstreamCmd.AddCommand(rotateUpstreamCmd)
 
 	// delete (destructive; requires --yes)

@@ -19,8 +19,9 @@ WHERE token = $1 AND intent = 'invite' AND consumed_at IS NULL AND expires_at > 
 FOR UPDATE;
 
 -- name: AttachInviteIdentity :one
--- Writes (or overwrites) the verified-identity snapshot onto the invite.
--- Never consumes the row; the same conditions as LockInviteEnrollmentForUpdate.
+-- Writes (or overwrites) the verified-identity snapshot onto the invite,
+-- with the digest of the browser that verified it. Never consumes the row;
+-- the same conditions as LockInviteEnrollmentForUpdate.
 UPDATE enrollment
 SET federated_upstream_idp_id = $2,
     federated_upstream_idp_slug = $3,
@@ -28,7 +29,8 @@ SET federated_upstream_idp_id = $2,
     federated_upstream_sub = $5,
     federated_display_name = $6,
     federated_upstream_data = $7,
-    federated_avatar_url = $8
+    federated_avatar_url = $8,
+    federated_browser_digest = $9
 WHERE token = $1 AND intent = 'invite' AND consumed_at IS NULL AND expires_at > now()
 RETURNING *;
 

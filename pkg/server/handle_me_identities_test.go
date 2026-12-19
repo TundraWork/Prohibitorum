@@ -74,6 +74,12 @@ type fakeIdentitiesQueries struct {
 	// FOR UPDATE call happens BEFORE any read in the count check.
 	lockAcquisitions []int32
 	callOrder        []string
+
+	// upstreamAvatars maps an upstream IdP id to the avatar source the
+	// account inherited from it; avatarSource is the account's active one.
+	upstreamAvatars map[int64]string
+	avatarSource    pgtype.Text
+	clearedAvatar   []db.ClearActiveAvatarParams
 }
 
 func newFakeIdentitiesQueries() *fakeIdentitiesQueries {
@@ -87,7 +93,31 @@ func (f *fakeIdentitiesQueries) GetAccountByIDForUpdate(_ context.Context, id in
 	defer f.mu.Unlock()
 	f.lockAcquisitions = append(f.lockAcquisitions, id)
 	f.callOrder = append(f.callOrder, "GetAccountByIDForUpdate")
-	return db.Account{ID: id}, nil
+	return db.Account{ID: id, AvatarSource: f.avatarSource}, nil
+}
+
+func (f *fakeIdentitiesQueries) DeleteUnlinkedUpstreamAvatar(_ context.Context, arg db.DeleteUnlinkedUpstreamAvatarParams) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.identityRows {
+		if r.AccountID == arg.AccountID && r.UpstreamIdpID == *arg.IdpID {
+			return nil, nil
+		}
+	}
+	source, ok := f.upstreamAvatars[*arg.IdpID]
+	if !ok {
+		return nil, nil
+	}
+	delete(f.upstreamAvatars, *arg.IdpID)
+	return []string{source}, nil
+}
+
+func (f *fakeIdentitiesQueries) ClearActiveAvatar(_ context.Context, arg db.ClearActiveAvatarParams) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clearedAvatar = append(f.clearedAvatar, arg)
+	f.avatarSource = pgtype.Text{String: arg.Source, Valid: true}
+	return nil
 }
 
 func (f *fakeIdentitiesQueries) ListCredentialsByAccount(_ context.Context, accountID int32) ([]db.WebauthnCredential, error) {
@@ -1307,4 +1337,46 @@ func toInt64(v any) int64 {
 
 func (*fakeIdentitiesQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
 	return nil
+}
+
+// TestMeIdentities_Unlink_RemovesInheritedAvatar covers PHB-247: unlinking
+// the last identity from a provider removes the avatar inherited from it, and
+// an account showing that avatar falls back to none; while another identity
+// from the same provider remains, the avatar stays.
+func TestMeIdentities_Unlink_RemovesInheritedAvatar(t *testing.T) {
+	s, q := newIdentitiesTestServer(t)
+	const accountID int32 = 42
+	seedIdentity(q, 1, 100, accountID, "google", "Google", "")
+	seedIdentity(q, 2, 100, accountID, "google", "Google", "")
+	seedIdentity(q, 3, 101, accountID, "github", "GitHub", "")
+	q.upstreamAvatars = map[int64]string{100: "upstream:google", 101: "upstream:github"}
+	q.avatarSource = pgtype.Text{String: "upstream:google", Valid: true}
+	token, sess := issueIdentitiesTestSession(t, s, accountID)
+	grantFreshSudo(t, s, accountID, token)
+	sess.Data.SudoUntil = time.Now().Add(5 * time.Minute)
+
+	unlink := func(id string) {
+		t.Helper()
+		r := withRouteParam(identitiesReq(t, sess, http.MethodPost, "/api/prohibitorum/me/identities/"+id+"/unlink", ""), "id", id)
+		w := httptest.NewRecorder()
+		s.handleMeIdentitiesUnlinkHTTP(w, r)
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("unlink %s: status %d body %s", id, w.Code, w.Body.String())
+		}
+	}
+
+	unlink("1")
+	if _, kept := q.upstreamAvatars[100]; !kept || len(q.clearedAvatar) != 0 {
+		t.Fatalf("avatar removed while another Google identity remains: avatars=%v cleared=%v", q.upstreamAvatars, q.clearedAvatar)
+	}
+	unlink("2")
+	if _, kept := q.upstreamAvatars[100]; kept {
+		t.Fatal("Google avatar kept after its last identity was unlinked")
+	}
+	if len(q.clearedAvatar) != 1 || q.clearedAvatar[0].Source != "none" || q.clearedAvatar[0].AccountID != accountID {
+		t.Fatalf("active avatar not cleared: %+v", q.clearedAvatar)
+	}
+	if _, kept := q.upstreamAvatars[101]; !kept {
+		t.Fatal("another provider's avatar was removed")
+	}
 }

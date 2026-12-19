@@ -32,6 +32,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/sirupsen/logrus"
@@ -275,9 +276,13 @@ func (s *Server) writeFederationCompletion(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if result.Enrollment != nil {
-		// Verify-then-create invite: the snapshot landed on the invitation,
-		// no account exists yet; clear the fed-state cookie and continue at
-		// the enrollment page.
+		// Verify-then-create invite: the snapshot landed on the invitation
+		// with this flow's browser digest, and no account exists yet. The
+		// flow's browser token moves to the invite-identity cookie, which
+		// enrollment completion requires before it claims the snapshot.
+		if c, err := r.Cookie(sessstore.CookieNameFor(s.config, sessstore.FedStateCookieName)); err == nil && c.Value != "" {
+			http.SetCookie(w, sessstore.InviteIdentityCookie(s.config, c.Value, time.Until(result.Enrollment.ExpiresAt)))
+		}
 		http.SetCookie(w, sessstore.ClearedFedStateCookie(s.config, r))
 		s.writeFederationCompletionDestination(w, r, "/enroll/"+url.PathEscape(result.Enrollment.Token), mode)
 		return

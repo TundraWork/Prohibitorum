@@ -1528,8 +1528,10 @@ func TestFederationCallback_InvalidAuthorizationCodeIsStateInvalid(t *testing.T)
 	if got := resp.Header.Get("Location"); !strings.HasPrefix(got, "/error?error=federation_state_invalid&ref=") {
 		t.Fatalf("Location = %q, want federation_state_invalid redirect", got)
 	}
-	if _, err := h.s.kvStore.Get(context.Background(), fedoidc.FlowKey(state)); err != nil {
-		t.Fatalf("failed callback did not restore flow: %v", err)
+	// The code exchange failed, so the state, nonce and verifier are spent:
+	// the same state cannot be presented again (PHB-279).
+	if _, err := h.s.kvStore.Get(context.Background(), fedoidc.FlowKey(state)); !errors.Is(err, kv.ErrKeyNotFound) {
+		t.Fatalf("failed callback left the flow usable: %v", err)
 	}
 }
 

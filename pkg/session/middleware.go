@@ -34,6 +34,10 @@ const (
 	// BrowserCookieName carries a random value that identifies this browser
 	// to the sign-in throttle (see BrowserCookie).
 	BrowserCookieName = "prohibitorum_browser"
+	// InviteIdentityCookieName carries the browser token of a federation
+	// flow that verified an identity for an invitation (see
+	// InviteIdentityCookie).
+	InviteIdentityCookieName = "prohibitorum_invite_identity"
 )
 
 // CookieNameFor returns the deployment-appropriate name for one of the base
@@ -56,7 +60,7 @@ func CookieNameFor(cfg *configx.Config, base string) string {
 // because the __Host- name must match between the set and read paths, and a
 // TLS-terminating proxy must not flip it per request.
 func secureCookies(cfg *configx.Config) bool {
-	return len(cfg.PublicOrigins) > 0 &&
+	return cfg != nil && len(cfg.PublicOrigins) > 0 &&
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.PublicOrigins[0])), "https://")
 }
 
@@ -290,6 +294,25 @@ func ClearedFedStateCookie(cfg *configx.Config, r *http.Request) *http.Cookie {
 	c := FedStateCookie(cfg, r, "")
 	c.MaxAge = -1
 	return c
+}
+
+// InviteIdentityCookie holds the browser token of the federation flow that
+// verified an identity for an invitation; the invitation stores only its
+// digest. Completing the enrollment from a browser without it ignores the
+// verified identity, so the bearer of an invitation link cannot claim an
+// identity someone else's browser verified (PHB-207). Strict, because every
+// enrollment request that reads it is same-origin; it lives as long as the
+// invitation it belongs to.
+func InviteIdentityCookie(cfg *configx.Config, value string, maxAge time.Duration) *http.Cookie {
+	return &http.Cookie{
+		Name:     CookieNameFor(cfg, InviteIdentityCookieName),
+		Value:    value,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   secureCookies(cfg),
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   max(int(maxAge.Seconds()), 1),
+	}
 }
 
 // PairingCookie holds the browser secret of a device pairing this browser

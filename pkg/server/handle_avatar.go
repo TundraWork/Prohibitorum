@@ -7,7 +7,8 @@
 //                                                  only if the user never picked an avatar
 //   PUT    /api/prohibitorum/me/avatar/selection — authed self; switch active source, mark picked
 //   DELETE /api/prohibitorum/me/avatar           — authed self; delete user upload + fallback
-//   GET    /avatar/{subject}                     — public; serves active avatar or ?source= specific
+//   GET    /avatar/{subject}                     — public; serves the active avatar, or with
+//                                                  ?source= a stored one to its owner only
 //
 // The PUT/DELETE handlers follow the same transaction pattern as the other
 // sensitive /me mutations: when s.dbPool is nil (unit-test seam), the writes
@@ -26,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -416,16 +418,23 @@ func (s *Server) handleGetAvatarHTTP(w http.ResponseWriter, r *http.Request) {
 		disabled bool
 	)
 
+	cacheControl := "public, max-age=86400"
 	src := r.URL.Query().Get("source")
 	if src != "" {
+		// Any stored source, including one the owner switched away from
+		// or hid, and the upstream sources that show which providers the
+		// account links: the owner's preview only. Everyone else gets the
+		// same 404 as for a source that does not exist.
 		row, err := s.avatarQ().GetAvatarSourceBySubject(ctx, db.GetAvatarSourceBySubjectParams{
 			OidcSubject: subUUID,
 			Source:      src,
 		})
-		if err != nil {
+		if err != nil || !slices.Contains(s.browser(r).AccountIDs(), row.AccountID) {
 			http.NotFound(w, r)
 			return
 		}
+		cacheControl = "private, max-age=86400"
+		w.Header().Set("Vary", "Cookie")
 		imgBytes = row.Bytes
 		ct = row.ContentType
 		etag = row.Etag
@@ -460,6 +469,6 @@ func (s *Server) handleGetAvatarHTTP(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", ctStr)
 	w.Header().Set("ETag", quotedEtag)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", cacheControl)
 	_, _ = w.Write(imgBytes)
 }

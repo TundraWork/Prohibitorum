@@ -167,8 +167,11 @@ func flowIDFrom(location string) (string, error) {
 }
 
 func (v *vrchatSmoke) beginInvite(c *client, token, slug string) (string, error) {
-	path := "/api/prohibitorum/enrollments/" + url.PathEscape(token) + "/start-federation?provider=" + url.QueryEscape(slug) + "&return_to=/me"
-	return v.begin(c, path)
+	location, err := c.startInviteFederation(token, slug)
+	if err != nil {
+		return "", err
+	}
+	return flowIDFrom(location)
 }
 
 func (v *vrchatSmoke) prepare(c *client, flow, userID string) (vrchatFlowView, error) {

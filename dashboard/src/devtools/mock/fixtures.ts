@@ -3559,6 +3559,17 @@ function writeReply(
     case "/api/prohibitorum/enrollments/{token}/password-totp/verify":
       return enrollPasswordTotp(config, body);
 
+    // The provider's page cannot be mocked either: starting its sign-in from
+    // an invitation lands back on the invitation, as a provider that
+    // answered at once would.
+    case "/api/prohibitorum/enrollments/{token}/start-federation":
+      return json({
+        redirect: new URL(request.url).pathname.replace(
+          /^\/api\/prohibitorum\/enrollments\/([^/]+)\/start-federation$/,
+          "/enroll/$1",
+        ),
+      } satisfies LoginResult);
+
     case "/api/prohibitorum/auth/federation/-/confirm": {
       if (!config.publicFlows.welcome.valid) return expiredSignIn();
       return signInReply(config, nextAccountId(config), {

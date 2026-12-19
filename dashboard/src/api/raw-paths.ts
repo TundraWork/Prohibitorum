@@ -513,6 +513,24 @@ export interface RawPaths {
       responses: { 204: { content?: never } };
     };
   };
+  "/api/prohibitorum/enrollments/{token}/start-federation": {
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: { token: string };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          "application/json": { provider?: string; returnTo?: string };
+        };
+      };
+      responses: {
+        200: { content: { "application/json": LoginResult } };
+      };
+    };
+  };
   "/api/prohibitorum/me/identities/link/{slug}/begin": {
     post: {
       parameters: {

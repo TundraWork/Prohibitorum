@@ -669,7 +669,7 @@ func beginEnrollmentRequest(token, body string) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, "/api/prohibitorum/enrollments/"+token+"/register/begin", strings.NewReader(body))
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("token", token)
-	return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	return withInviteBrowser(req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx)))
 }
 
 func validVRChatEnrollmentProvider() db.UpstreamIdp {
@@ -717,13 +717,14 @@ func TestEnrollmentPreviewInviteWithSnapshotReturnsVerifiedIdentity(t *testing.T
 	e.FederatedDisplayName = pgtype.Text{String: "VRChat Suggested", Valid: true}
 	e.FederatedUpstreamData = []byte(`{"userId":"secret-metadata"}`)
 	e.FederatedAvatarUrl = pgtype.Text{String: "https://secret-avatar.example/image.png", Valid: true}
+	e.FederatedBrowserDigest = pgtype.Text{String: federation.BrowserDigest(testInviteBrowserToken), Valid: true}
 	q := &vrchatEnrollmentQueries{
 		enrollments: map[string]db.Enrollment{e.Token: e},
 		providers:   map[int64]db.UpstreamIdp{provider.ID: provider},
 	}
 	s := &Server{enrollmentQueriesOverride: q, federationRegistry: vrchatEnrollmentRegistry(t)}
 
-	out, err := s.handlePreviewEnrollment(context.Background(), &previewIn{Token: e.Token})
+	out, err := s.handlePreviewEnrollment(context.WithValue(context.Background(), inviteIdentityCtxKey{}, testInviteBrowserToken), &previewIn{Token: e.Token})
 	if err != nil {
 		t.Fatalf("preview: %v", err)
 	}
@@ -768,7 +769,7 @@ func TestEnrollmentPreviewInviteSnapshotOmittedWhenProviderUnusable(t *testing.T
 	}
 	s := &Server{enrollmentQueriesOverride: q, federationRegistry: vrchatEnrollmentRegistry(t)}
 
-	out, err := s.handlePreviewEnrollment(context.Background(), &previewIn{Token: e.Token})
+	out, err := s.handlePreviewEnrollment(context.WithValue(context.Background(), inviteIdentityCtxKey{}, testInviteBrowserToken), &previewIn{Token: e.Token})
 	if err != nil {
 		t.Fatalf("preview: %v", err)
 	}
@@ -787,7 +788,7 @@ func TestEnrollmentPreviewResetShowsTarget(t *testing.T) {
 	}
 	s := &Server{enrollmentQueriesOverride: q}
 
-	out, err := s.handlePreviewEnrollment(context.Background(), &previewIn{Token: adminReset.Token})
+	out, err := s.handlePreviewEnrollment(context.WithValue(context.Background(), inviteIdentityCtxKey{}, testInviteBrowserToken), &previewIn{Token: adminReset.Token})
 	if err != nil {
 		t.Fatalf("preview: %v", err)
 	}
@@ -807,7 +808,7 @@ func TestEnrollmentPreviewResetFailsWithoutReadableTarget(t *testing.T) {
 	s := &Server{enrollmentQueriesOverride: q}
 
 	for _, token := range []string{missing.Token, unset.Token} {
-		out, err := s.handlePreviewEnrollment(context.Background(), &previewIn{Token: token})
+		out, err := s.handlePreviewEnrollment(context.WithValue(context.Background(), inviteIdentityCtxKey{}, testInviteBrowserToken), &previewIn{Token: token})
 		if err == nil {
 			t.Fatalf("%s preview succeeded without a target: %+v", token, out.Body)
 		}
@@ -853,7 +854,7 @@ func TestEnrollmentPreviewInviteSnapshotRejectsUnusableProvider(t *testing.T) {
 			}
 			s := &Server{enrollmentQueriesOverride: q, federationRegistry: vrchatEnrollmentRegistry(t)}
 
-			out, err := s.handlePreviewEnrollment(context.Background(), &previewIn{Token: e.Token})
+			out, err := s.handlePreviewEnrollment(context.WithValue(context.Background(), inviteIdentityCtxKey{}, testInviteBrowserToken), &previewIn{Token: e.Token})
 			if err != nil {
 				t.Fatalf("preview: %v", err)
 			}
@@ -881,6 +882,7 @@ func TestEnrollmentBeginVerifiedInviteAndAdminResetUsePublicSafeWebAuthnOptions(
 	verifiedInvite.FederatedDisplayName = pgtype.Text{String: "Suggested Display", Valid: true}
 	verifiedInvite.FederatedUpstreamData = []byte(`{"userId":"secret-metadata"}`)
 	verifiedInvite.FederatedAvatarUrl = pgtype.Text{String: "https://secret-avatar.example/image.png", Valid: true}
+	verifiedInvite.FederatedBrowserDigest = pgtype.Text{String: federation.BrowserDigest(testInviteBrowserToken), Valid: true}
 	adminReset := pendingEnrollment("admin-reset-begin", enrollment.IntentReset)
 	adminReset.TargetAccountID = pgtype.Int4{Int32: account.ID, Valid: true}
 	q := &vrchatEnrollmentQueries{
@@ -967,7 +969,7 @@ func completeEnrollmentRequest(token string) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, "/api/prohibitorum/enrollments/"+token+"/register/complete", strings.NewReader(validCredentialCreationJSON))
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("token", token)
-	return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	return withInviteBrowser(req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx)))
 }
 
 func newAtomicVRChatEnrollmentServer(t *testing.T, e db.Enrollment, account *db.Account) (*Server, *vrchatEnrollmentQueries) {
@@ -1040,7 +1042,19 @@ func verifiedInviteEnrollment(token string) db.Enrollment {
 	e.FederatedDisplayName = pgtype.Text{String: "VRChat Suggested", Valid: true}
 	e.FederatedUpstreamData = []byte(`{"displayName":"VRChat Suggested","profileUrl":"https://vrchat.com/home/user/usr_123","userId":"usr_123"}`)
 	e.FederatedAvatarUrl = pgtype.Text{String: "https://api.vrchat.cloud/api/1/file/avatar", Valid: true}
+	e.FederatedBrowserDigest = pgtype.Text{String: federation.BrowserDigest(testInviteBrowserToken), Valid: true}
 	return e
+}
+
+// testInviteBrowserToken is the invite-identity cookie of the browser that
+// verified the snapshots verifiedInviteEnrollment builds; the enrollment
+// request builders send it, as that browser would.
+const testInviteBrowserToken = "test-invite-browser"
+
+// withInviteBrowser adds the verifying browser's invite-identity cookie.
+func withInviteBrowser(req *http.Request) *http.Request {
+	req.AddCookie(&http.Cookie{Name: sessstore.InviteIdentityCookieName, Value: testInviteBrowserToken})
+	return req
 }
 
 func beginVerifiedInvite(t *testing.T, s *Server, e db.Enrollment, username, displayName string) {

@@ -27,6 +27,10 @@ const FOLDED_CELLS = 6;
  * every other control disabled, until the page is gone or comes back from the
  * back-forward cache. A page with other ways out passes `disabled` and hears
  * `onLeavingChange` to hold its own controls.
+ *
+ * `href` answers the address, or a promise of it where a request has to start
+ * the sign-in first; a promise that rejects lets go of the press, and the
+ * request reports its own failure.
  */
 export function ProviderGrid({
   providers,
@@ -35,7 +39,7 @@ export function ProviderGrid({
   onLeavingChange,
 }: {
   providers: readonly FederationProvider[];
-  href: (provider: FederationProvider) => string;
+  href: (provider: FederationProvider) => string | Promise<string>;
   disabled?: boolean;
   onLeavingChange?: (leaving: boolean) => void;
 }) {
@@ -58,7 +62,15 @@ export function ProviderGrid({
     if (leaving !== undefined || disabled) return;
     setLeaving(provider.slug);
     onLeavingChange?.(true);
-    loadDocument(href(provider));
+    const address = href(provider);
+    if (typeof address === "string") {
+      loadDocument(address);
+      return;
+    }
+    address.then(loadDocument, () => {
+      setLeaving(undefined);
+      onLeavingChange?.(false);
+    });
   };
   const stateOf = (provider: FederationProvider) => ({
     pending: leaving === provider.slug,

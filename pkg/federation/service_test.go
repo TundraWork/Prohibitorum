@@ -74,18 +74,10 @@ func (a *serviceFakeAdapter) Advance(ctx context.Context, _ Provider, state json
 }
 
 type serviceFakeResolver struct {
-	known           bool
-	knownErr        error
-	knownCalls      int
 	outcome         ResolveOutcome
 	err             error
 	calls           int
 	resolveContexts []ResolveContext
-}
-
-func (r *serviceFakeResolver) IdentityKnown(context.Context, IdentityKey) (bool, error) {
-	r.knownCalls++
-	return r.known, r.knownErr
 }
 
 func (r *serviceFakeResolver) ResolveIdentity(_ context.Context, _ Provider, _ VerifiedIdentity, resolution ResolveContext) (ResolveOutcome, error) {
@@ -283,9 +275,8 @@ func TestVRChatProofAuditTransitionsContainOnlyAllowlistedDetail(t *testing.T) {
 		switch input.Kind {
 		case ActionCollectIdentity:
 			return AdvanceResult{
-				Next:      &NextAction{Kind: ActionPublishProof, Public: map[string]any{"proofUrl": "redacted", "profileUrl": "redacted"}},
-				Candidate: &IdentityKey{Issuer: "issuer", Subject: "subject"},
-				State:     json.RawMessage(`{"step":"proof","proof_token":"secret"}`),
+				Next:  &NextAction{Kind: ActionPublishProof, Public: map[string]any{"proofUrl": "redacted", "profileUrl": "redacted"}},
+				State: json.RawMessage(`{"step":"proof","proof_token":"secret"}`),
 			}, nil
 		case ActionPublishProof:
 			return AdvanceResult{Identity: &VerifiedIdentity{Issuer: "issuer", Subject: "subject", AMR: []string{"vrchat_profile"}}}, nil
@@ -875,7 +866,7 @@ func TestServiceRejectsRouteActionAndLinkBindingMismatch(t *testing.T) {
 func TestServiceNonTerminalAdvanceReplacesStateAndAction(t *testing.T) {
 	service, adapter, resolver, _ := newServiceHarness(t)
 	adapter.advance = func(_ json.RawMessage, _ ActionInput) (AdvanceResult, error) {
-		return AdvanceResult{State: json.RawMessage(`{"step":2}`), Next: &NextAction{Kind: ActionPublishProof, Public: map[string]any{"proof": "abc"}}, Candidate: &IdentityKey{Issuer: "iss", Subject: "unknown"}}, nil
+		return AdvanceResult{State: json.RawMessage(`{"step":2}`), Next: &NextAction{Kind: ActionPublishProof, Public: map[string]any{"proof": "abc"}}}, nil
 	}
 	begin, err := service.BeginPublic(context.Background(), "corp", "/", false)
 	if err != nil {
@@ -885,7 +876,7 @@ func TestServiceNonTerminalAdvanceReplacesStateAndAction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if view.Action.Kind != ActionPublishProof || view.Action.Public["requiresLocalUsername"] != true {
+	if view.Action.Kind != ActionPublishProof || view.Action.Public["requiresLocalUsername"] != nil {
 		t.Fatalf("action = %+v", view.Action)
 	}
 	if resolver.calls != 0 {
@@ -893,17 +884,17 @@ func TestServiceNonTerminalAdvanceReplacesStateAndAction(t *testing.T) {
 	}
 }
 
-func TestServiceCandidateUsernameRequirementMatrix(t *testing.T) {
+// TestServicePrepareDoesNotRevealKnownIdentities covers PHB-244: prepare runs
+// before the caller has proven the profile is theirs, so it neither looks the
+// identity up nor tells the caller whether an account would be created.
+func TestServicePrepareDoesNotRevealKnownIdentities(t *testing.T) {
 	tests := []struct {
-		name       string
-		known      bool
-		begin      func(*Service) (*BeginResult, error)
-		request    func(*BeginResult) AdvanceRequest
-		wantLookup bool
-		wantPrompt bool
+		name    string
+		begin   func(*Service) (*BeginResult, error)
+		request func(*BeginResult) AdvanceRequest
 	}{
 		{
-			name: "known login", known: true,
+			name: "login",
 			begin: func(service *Service) (*BeginResult, error) {
 				return service.BeginPublic(context.Background(), "corp", "/", false)
 			},
@@ -913,10 +904,9 @@ func TestServiceCandidateUsernameRequirementMatrix(t *testing.T) {
 					ProviderSlug: "corp", Protocol: "fake", CallbackRoute: CallbackRoutePublic, Input: ActionInput{Kind: ActionRedirect},
 				}
 			},
-			wantLookup: true,
 		},
 		{
-			name: "invite", known: false,
+			name: "invite",
 			begin: func(service *Service) (*BeginResult, error) {
 				return service.BeginInvite(context.Background(), "invite-token", "", "/")
 			},
@@ -928,7 +918,7 @@ func TestServiceCandidateUsernameRequirementMatrix(t *testing.T) {
 			},
 		},
 		{
-			name: "link", known: false,
+			name: "link",
 			begin: func(service *Service) (*BeginResult, error) {
 				return service.BeginLink(context.Background(), "corp", "/", 9, "session-1")
 			},
@@ -944,12 +934,10 @@ func TestServiceCandidateUsernameRequirementMatrix(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			service, adapter, resolver, _ := newServiceHarness(t)
-			resolver.known = test.known
 			adapter.advance = func(_ json.RawMessage, _ ActionInput) (AdvanceResult, error) {
 				return AdvanceResult{
-					State:     json.RawMessage(`{"step":2}`),
-					Next:      &NextAction{Kind: ActionPublishProof, Public: map[string]any{"proof": "abc"}},
-					Candidate: &IdentityKey{Issuer: "iss", Subject: "candidate"},
+					State: json.RawMessage(`{"step":2}`),
+					Next:  &NextAction{Kind: ActionPublishProof, Public: map[string]any{"proof": "abc"}},
 				}, nil
 			}
 			begin, err := test.begin(service)
@@ -960,26 +948,24 @@ func TestServiceCandidateUsernameRequirementMatrix(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, prompted := view.Action.Public["requiresLocalUsername"]
-			if prompted != test.wantPrompt {
-				t.Fatalf("requiresLocalUsername present = %v, want %v; action=%+v", prompted, test.wantPrompt, view.Action)
+			if _, prompted := view.Action.Public["requiresLocalUsername"]; prompted {
+				t.Fatalf("prepare answered whether the identity is known: %+v", view.Action)
 			}
-			wantCalls := 0
-			if test.wantLookup {
-				wantCalls = 1
-			}
-			if resolver.knownCalls != wantCalls {
-				t.Fatalf("identity lookup calls = %d, want %d", resolver.knownCalls, wantCalls)
+			if resolver.calls != 0 {
+				t.Fatalf("resolver calls = %d before the proof", resolver.calls)
 			}
 		})
 	}
 }
 
-func TestServiceTerminalFailureRestoresAndCommitConsumes(t *testing.T) {
+// A failure at a local step (a VRChat proof not yet visible) leaves the flow
+// for another try; only the successful verify consumes it.
+func TestServiceLocalStepFailureRestoresAndCommitConsumes(t *testing.T) {
 	service, adapter, resolver, store := newServiceHarness(t)
 	adapter.advance = func(_ json.RawMessage, _ ActionInput) (AdvanceResult, error) {
 		return AdvanceResult{}, errors.New("upstream temporary")
 	}
+	adapter.beginAction = NextAction{Kind: ActionPublishProof, Public: map[string]any{"proof": "abc"}}
 	begin, err := service.BeginPublic(context.Background(), "corp", "/", false)
 	if err != nil {
 		t.Fatal(err)
@@ -995,7 +981,7 @@ func TestServiceTerminalFailureRestoresAndCommitConsumes(t *testing.T) {
 	}
 	request := AdvanceRequest{
 		FlowID: begin.FlowID, BrowserToken: begin.BrowserToken,
-		ProviderSlug: "corp", Protocol: "fake", CallbackRoute: CallbackRoutePublic, Input: ActionInput{Kind: ActionRedirect},
+		ProviderSlug: "corp", Protocol: "fake", CallbackRoute: CallbackRoutePublic, Input: ActionInput{Kind: ActionPublishProof},
 	}
 	if _, err := service.VerifyFlow(context.Background(), request); err == nil {
 		t.Fatal("adapter failure accepted")
@@ -1031,7 +1017,7 @@ func TestServiceTerminalFailureRestoresAndCommitConsumes(t *testing.T) {
 }
 
 func TestServicePrepareFailuresPreserveExactFlow(t *testing.T) {
-	service, adapter, resolver, store := newServiceHarness(t)
+	service, adapter, _, store := newServiceHarness(t)
 	begin, err := service.BeginPublic(context.Background(), "corp", "/", false)
 	if err != nil {
 		t.Fatal(err)
@@ -1060,32 +1046,15 @@ func TestServicePrepareFailuresPreserveExactFlow(t *testing.T) {
 		t.Fatal("adapter failure changed persisted flow")
 	}
 
-	adapter.advance = func(_ json.RawMessage, _ ActionInput) (AdvanceResult, error) {
-		return AdvanceResult{
-			State:     json.RawMessage(`{"step":2}`),
-			Next:      &NextAction{Kind: ActionPublishProof, Public: map[string]any{"proof": "abc"}},
-			Candidate: &IdentityKey{Issuer: "iss", Subject: "sub"},
-		}, nil
-	}
-	resolver.knownErr = errors.New("identity lookup failed")
-	if _, err := service.PrepareFlow(context.Background(), request); err == nil {
-		t.Fatal("identity lookup failure accepted")
-	}
-	afterLookup, err := store.Get(context.Background(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if afterLookup != before {
-		t.Fatal("identity lookup failure changed persisted flow")
-	}
 }
 
-func TestServiceResolverFailureRestoresExactFlow(t *testing.T) {
+func TestServiceLocalStepResolverFailureRestoresExactFlow(t *testing.T) {
 	service, adapter, resolver, store := newServiceHarness(t)
 	adapter.advance = func(_ json.RawMessage, _ ActionInput) (AdvanceResult, error) {
 		return AdvanceResult{Identity: &VerifiedIdentity{Issuer: "iss", Subject: "sub"}}, nil
 	}
 	resolver.err = errors.New("transaction rolled back")
+	adapter.beginAction = NextAction{Kind: ActionPublishProof, Public: map[string]any{"proof": "abc"}}
 	begin, err := service.BeginPublic(context.Background(), "corp", "/", false)
 	if err != nil {
 		t.Fatal(err)
@@ -1097,7 +1066,7 @@ func TestServiceResolverFailureRestoresExactFlow(t *testing.T) {
 	}
 	request := AdvanceRequest{
 		FlowID: begin.FlowID, BrowserToken: begin.BrowserToken,
-		ProviderSlug: "corp", Protocol: "fake", CallbackRoute: CallbackRoutePublic, Input: ActionInput{Kind: ActionRedirect},
+		ProviderSlug: "corp", Protocol: "fake", CallbackRoute: CallbackRoutePublic, Input: ActionInput{Kind: ActionPublishProof},
 	}
 	if _, err := service.VerifyFlow(context.Background(), request); err == nil {
 		t.Fatal("resolver failure accepted")
@@ -1111,7 +1080,9 @@ func TestServiceResolverFailureRestoresExactFlow(t *testing.T) {
 	}
 }
 
-func TestServiceRedirectLocalUsernameErrorRestoresOriginalAction(t *testing.T) {
+// A redirect flow cannot prompt for a username, and the upstream response it
+// carried is spent, so even this error leaves it consumed.
+func TestServiceRedirectLocalUsernameErrorConsumesFlow(t *testing.T) {
 	service, adapter, resolver, store := newServiceHarness(t)
 	adapter.advance = func(_ json.RawMessage, _ ActionInput) (AdvanceResult, error) {
 		return AdvanceResult{Identity: &VerifiedIdentity{Issuer: "iss", Subject: "sub"}}, nil
@@ -1122,10 +1093,6 @@ func TestServiceRedirectLocalUsernameErrorRestoresOriginalAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := FlowKey(begin.FlowID)
-	before, err := store.Get(context.Background(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	_, err = service.VerifyFlow(context.Background(), AdvanceRequest{
 		FlowID: begin.FlowID, BrowserToken: begin.BrowserToken,
@@ -1138,22 +1105,8 @@ func TestServiceRedirectLocalUsernameErrorRestoresOriginalAction(t *testing.T) {
 	if len(resolver.resolveContexts) != 1 || resolver.resolveContexts[0].RequireLocalUsername {
 		t.Fatalf("redirect resolution context requested a local username: %+v", resolver.resolveContexts)
 	}
-	after, err := store.Get(context.Background(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if after != before {
-		t.Fatal("redirect action was rewritten during restoration")
-	}
-	restored, err := DecodeFlowState(after)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if restored.CurrentAction.Kind != ActionRedirect {
-		t.Fatalf("restored action kind = %q, want redirect", restored.CurrentAction.Kind)
-	}
-	if _, prompted := restored.CurrentAction.Public["requiresLocalUsername"]; prompted {
-		t.Fatalf("redirect action restored with unusable local-username prompt: %+v", restored.CurrentAction)
+	if _, err := store.Get(context.Background(), key); !errors.Is(err, kv.ErrKeyNotFound) {
+		t.Fatalf("redirect flow survived a failed verify: %v", err)
 	}
 }
 
@@ -1162,6 +1115,7 @@ func TestServiceRestoreFailureReturnsKVUnavailableAndConsumesFlow(t *testing.T) 
 	adapter.advance = func(_ json.RawMessage, _ ActionInput) (AdvanceResult, error) {
 		return AdvanceResult{}, errors.New("adapter failed")
 	}
+	adapter.beginAction = NextAction{Kind: ActionPublishProof, Public: map[string]any{"proof": "abc"}}
 	begin, err := service.BeginPublic(context.Background(), "corp", "/", false)
 	if err != nil {
 		t.Fatal(err)
@@ -1169,7 +1123,7 @@ func TestServiceRestoreFailureReturnsKVUnavailableAndConsumesFlow(t *testing.T) 
 	service.kv = &failingRestoreStore{Store: baseStore, failSetEx: true}
 	request := AdvanceRequest{
 		FlowID: begin.FlowID, BrowserToken: begin.BrowserToken,
-		ProviderSlug: "corp", Protocol: "fake", CallbackRoute: CallbackRoutePublic, Input: ActionInput{Kind: ActionRedirect},
+		ProviderSlug: "corp", Protocol: "fake", CallbackRoute: CallbackRoutePublic, Input: ActionInput{Kind: ActionPublishProof},
 	}
 	if _, err := service.VerifyFlow(context.Background(), request); !errors.Is(err, ErrKVUnavailable) {
 		t.Fatalf("VerifyFlow error = %v, want kv unavailable", err)
@@ -1245,15 +1199,16 @@ func TestServiceDisabledInviteOnlyProviderStaysOpaqueBeforeModeGate(t *testing.T
 	}
 }
 
-func TestServiceKnownAtPrepareBecomingUnknownRestoresUsernamePromptOnly(t *testing.T) {
+// TestServiceProvenUnknownIdentityRestoresUsernamePromptOnly: after the proof,
+// an identity without an account asks for a local username by restoring the
+// flow with only the prompt added.
+func TestServiceProvenUnknownIdentityRestoresUsernamePromptOnly(t *testing.T) {
 	service, adapter, resolver, store := newServiceHarness(t)
-	resolver.known = true
 	adapter.advance = func(_ json.RawMessage, input ActionInput) (AdvanceResult, error) {
 		if input.Kind == ActionRedirect {
 			return AdvanceResult{
-				State:     json.RawMessage(`{"proof":"private"}`),
-				Next:      &NextAction{Kind: ActionPublishProof, Public: map[string]any{"challenge": "public"}},
-				Candidate: &IdentityKey{Issuer: "iss", Subject: "sub"},
+				State: json.RawMessage(`{"proof":"private"}`),
+				Next:  &NextAction{Kind: ActionPublishProof, Public: map[string]any{"challenge": "public"}},
 			}, nil
 		}
 		return AdvanceResult{Identity: &VerifiedIdentity{Issuer: "iss", Subject: "sub"}}, nil
@@ -1271,7 +1226,7 @@ func TestServiceKnownAtPrepareBecomingUnknownRestoresUsernamePromptOnly(t *testi
 		t.Fatal(err)
 	}
 	if _, exists := view.Action.Public["requiresLocalUsername"]; exists {
-		t.Fatalf("known identity prompted before race: %+v", view.Action)
+		t.Fatalf("prepare prompted for a username before the proof: %+v", view.Action)
 	}
 	key := FlowKey(begin.FlowID)
 	before, err := store.Get(context.Background(), key)
@@ -1952,7 +1907,7 @@ func TestServiceCancellationKeepsLeaseUntilBlockedNonTerminalAdapterReturns(t *t
 	}
 }
 
-func TestServiceTerminalCancellationRestoresFlowWithDetachedContext(t *testing.T) {
+func TestServiceLocalStepCancellationRestoresFlowWithDetachedContext(t *testing.T) {
 	service, adapter, _, baseStore := newServiceHarness(t)
 	store := &contextRespectingStore{Store: baseStore}
 	service.kv = store
@@ -1962,6 +1917,7 @@ func TestServiceTerminalCancellationRestoresFlowWithDetachedContext(t *testing.T
 		<-ctx.Done()
 		return AdvanceResult{}, ctx.Err()
 	}
+	adapter.beginAction = NextAction{Kind: ActionPublishProof, Public: map[string]any{"proof": "abc"}}
 	begin, err := service.BeginPublic(context.Background(), "corp", "/", false)
 	if err != nil {
 		t.Fatal(err)
@@ -1977,7 +1933,7 @@ func TestServiceTerminalCancellationRestoresFlowWithDetachedContext(t *testing.T
 		_, verifyErr := service.VerifyFlow(requestCtx, AdvanceRequest{
 			FlowID: begin.FlowID, BrowserToken: begin.BrowserToken,
 			ProviderSlug: "corp", Protocol: "fake", CallbackRoute: CallbackRoutePublic,
-			Input: ActionInput{Kind: ActionRedirect},
+			Input: ActionInput{Kind: ActionPublishProof},
 		})
 		result <- verifyErr
 	}()
@@ -2064,7 +2020,7 @@ func TestServiceLeaseLossCancelsAdapterOperationContext(t *testing.T) {
 		t.Fatalf("lease survived release: %v", err)
 	}
 }
-func TestServiceNonVRFlowFailureAuditedWhenRestoreFails(t *testing.T) {
+func TestServiceRedirectFlowFailureAuditedAndConsumed(t *testing.T) {
 	for _, protocol := range []string{"oidc", "steam"} {
 		t.Run(protocol, func(t *testing.T) {
 			registry := NewRegistry()
@@ -2096,8 +2052,13 @@ func TestServiceNonVRFlowFailureAuditedWhenRestoreFails(t *testing.T) {
 				ProviderSlug: "corp", Protocol: protocol, CallbackRoute: CallbackRoutePublic,
 				Input: ActionInput{Kind: ActionRedirect},
 			})
-			if !errors.Is(err, ErrKVUnavailable) {
+			// The store refuses writes: a restore attempt would surface
+			// as kv unavailable instead of the flow's own failure.
+			if err == nil || errors.Is(err, ErrKVUnavailable) {
 				t.Fatalf("VerifyFlow error = %v", err)
+			}
+			if _, err := baseStore.Get(context.Background(), FlowKey(begin.FlowID)); !errors.Is(err, kv.ErrKeyNotFound) {
+				t.Fatalf("redirect flow survived a failed verify: %v", err)
 			}
 			if len(writer.records) != 1 || writer.records[0].Event != audit.EventFail ||
 				writer.records[0].Detail["reason"] != string(FailureCodeExchange) {
@@ -2426,5 +2387,81 @@ func TestServiceUnknownOrDisabledProviderStaysUnnamed(t *testing.T) {
 	loader.bySlugErr = ErrUnknownProvider
 	if _, err := service.BeginPublic(context.Background(), "missing", "/", false); !errors.Is(err, ErrUnknownProvider) {
 		t.Fatalf("unknown slug error = %v", err)
+	}
+}
+
+// TestServiceRedirectSecurityFailureConsumesFlow covers PHB-279: after an
+// issuer, nonce or signature check fails, the same state cannot be presented
+// again, so its nonce and PKCE verifier are not usable a second time.
+func TestServiceRedirectSecurityFailureConsumesFlow(t *testing.T) {
+	for _, reason := range []FailureReason{FailureIssuerMismatch, FailureCodeExchange, FailureStateInvalid} {
+		t.Run(string(reason), func(t *testing.T) {
+			service, adapter, resolver, store := newServiceHarness(t)
+			adapter.advance = func(_ json.RawMessage, _ ActionInput) (AdvanceResult, error) {
+				return AdvanceResult{}, NewFailure(reason, nil)
+			}
+			begin, err := service.BeginPublic(context.Background(), "corp", "/", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := AdvanceRequest{
+				FlowID: begin.FlowID, BrowserToken: begin.BrowserToken,
+				ProviderSlug: "corp", Protocol: "fake", CallbackRoute: CallbackRoutePublic, Input: ActionInput{Kind: ActionRedirect},
+			}
+			if _, err := service.VerifyFlow(context.Background(), request); err == nil {
+				t.Fatal("failed check accepted")
+			}
+			if _, err := store.Get(context.Background(), FlowKey(begin.FlowID)); !errors.Is(err, kv.ErrKeyNotFound) {
+				t.Fatalf("flow survived a failed check: %v", err)
+			}
+			adapter.advance = func(_ json.RawMessage, _ ActionInput) (AdvanceResult, error) {
+				return AdvanceResult{Identity: &VerifiedIdentity{Issuer: "iss", Subject: "sub", AMR: []string{"fake"}}}, nil
+			}
+			calls := adapter.calls
+			if _, err := service.VerifyFlow(context.Background(), request); err == nil {
+				t.Fatal("state replayed after a failed check")
+			}
+			if adapter.calls != calls || resolver.calls != 0 {
+				t.Fatalf("replay reached the adapter or resolver: adapter=%d->%d resolver=%d", calls, adapter.calls, resolver.calls)
+			}
+		})
+	}
+}
+
+// TestServiceLocalStepSecurityFailureConsumesFlow: a local step is retried
+// only for failures the reader can fix; a proof or state that does not match
+// what this server issued ends the flow.
+func TestServiceLocalStepSecurityFailureConsumesFlow(t *testing.T) {
+	for _, test := range []struct {
+		reason  FailureReason
+		restore bool
+	}{
+		{FailureVRChatProofMissing, true},
+		{FailureUpstreamUnavailable, true},
+		{FailureVRChatIdentityInvalid, false},
+		{FailureStateInvalid, false},
+		{FailureActionInvalid, false},
+	} {
+		t.Run(string(test.reason), func(t *testing.T) {
+			service, adapter, _, store := newServiceHarness(t)
+			adapter.advance = func(_ json.RawMessage, _ ActionInput) (AdvanceResult, error) {
+				return AdvanceResult{}, NewFailure(test.reason, nil)
+			}
+			adapter.beginAction = NextAction{Kind: ActionPublishProof, Public: map[string]any{"proof": "abc"}}
+			begin, err := service.BeginPublic(context.Background(), "corp", "/", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.VerifyFlow(context.Background(), AdvanceRequest{
+				FlowID: begin.FlowID, BrowserToken: begin.BrowserToken,
+				ProviderSlug: "corp", Protocol: "fake", CallbackRoute: CallbackRoutePublic, Input: ActionInput{Kind: ActionPublishProof},
+			}); err == nil {
+				t.Fatal("failure accepted")
+			}
+			_, err = store.Get(context.Background(), FlowKey(begin.FlowID))
+			if restored := err == nil; restored != test.restore {
+				t.Fatalf("flow restored = %v, want %v (err %v)", restored, test.restore, err)
+			}
+		})
 	}
 }

@@ -2192,6 +2192,18 @@ describe("mocked enrollment and federation pages", () => {
     ).toMatchObject({ kind: "error", status: 410, code: "enrollment_expired" });
   });
 
+  it("starts an invitation's provider sign-in by landing back on the invitation", () => {
+    const reply = call(
+      "POST",
+      "/api/prohibitorum/enrollments/{token}/start-federation",
+      config((draft) => {
+        draft.writes = true;
+      }),
+      { token: "t", provider: "gitlab" },
+    );
+    expect(bodyOf(reply)).toEqual({ redirect: "/enroll/t" });
+  });
+
   it("signs the new account in with its first codes, and names the provider a bound invitation needs", () => {
     const verify = "/api/prohibitorum/enrollments/{token}/password-totp/verify";
     const current = config((draft) => {

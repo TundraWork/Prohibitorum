@@ -370,7 +370,9 @@ func applyAutoProvision(
 		if requireLocalUsername && username == "" {
 			return ResolveOutcome{}, ErrLocalUsernameRequired
 		}
-		if idp.RequireVerifiedEmail && !identity.EmailVerified {
+		// A domain list admits addresses the upstream has verified: an
+		// unverified address is whatever the person typed there.
+		if (idp.RequireVerifiedEmail || len(idp.AllowedDomains) > 0) && !identity.EmailVerified {
 			emitFail(ctx, w, idp, identity, "email_not_verified", nil)
 			return ResolveOutcome{}, authn.ErrEmailNotVerified()
 		}
@@ -745,7 +747,9 @@ func applyInviteProvision(
 // invite is NOT consumed, and no account is created. The browser is sent to
 // /enroll/{token} where the invitee finishes by setting a local credential;
 // completion creates account + credential + confirmed identity atomically.
-// A second verification overwrites the snapshot in place.
+// A second verification overwrites the snapshot in place. The snapshot
+// carries the verifying browser's digest: completion from any other browser
+// treats the invite as unverified (PHB-207).
 func attachInviteIdentity(
 	ctx context.Context,
 	q ModesQueries,
@@ -753,9 +757,13 @@ func attachInviteIdentity(
 	idp *resolverProvider,
 	identity *VerifiedIdentity,
 	enrollmentToken string,
+	browserDigest string,
 	upstreamData []byte,
 	pool *pgxpool.Pool,
 ) (ResolveOutcome, error) {
+	if browserDigest == "" {
+		return ResolveOutcome{}, errors.New("federation: invite identity snapshot needs the verifying browser")
+	}
 	return runProvisionTx(ctx, pool, q, w, func(qtx ModesQueries, txAudit audit.Writer, tx pgx.Tx) (ResolveOutcome, error) {
 		// Authoritative identity lookup inside the tx, same as
 		// applyInviteProvision: an (iss, sub) already bound to some account
@@ -803,6 +811,7 @@ func attachInviteIdentity(
 			FederatedDisplayName:     pgtype.Text{String: identity.DisplayName, Valid: true},
 			FederatedUpstreamData:    upstreamData,
 			FederatedAvatarUrl:       avatarURL,
+			FederatedBrowserDigest:   pgtype.Text{String: browserDigest, Valid: true},
 		}); err != nil {
 			return ResolveOutcome{}, fmt.Errorf("federation: attach invite identity: %w", err)
 		}
@@ -931,7 +940,22 @@ func syncClaims(
 	// one); an unverified upstream email only lands on the identity row
 	// below. Nothing ever removes or downgrades existing addresses, so a
 	// Steam login without an email claim no longer clears anything.
-	if email != "" && identity.EmailVerified {
+	//
+	// The provider vouches only for addresses on its allowed domains: an
+	// existing identity still signs in when its address drifts outside them,
+	// but that address is not taken as verified.
+	switch {
+	case email == "" || !identity.EmailVerified:
+	case len(idp.AllowedDomains) > 0 && !domainAllowed(email, idp.AllowedDomains):
+		audit.RecordOrLog(ctx, w, audit.Record{
+			AccountID: &stored.AccountID,
+			Factor:    audit.FactorEmail,
+			Event:     audit.EventFail,
+			Detail: map[string]any{
+				"address": email, "reason": "domain_not_allowed", "idp_slug": idp.Slug,
+			},
+		})
+	default:
 		absorbUpstream(ctx, q, tx, w, idp, identity, stored.AccountID, email)
 	}
 	if err := q.UpdateAccountIdentityVerifiedData(ctx, db.UpdateAccountIdentityVerifiedDataParams{
@@ -1016,10 +1040,13 @@ type ResolveContext struct {
 	// cap: an identity that would create a new account is refused with
 	// account_limit_reached before anything is written.
 	AccountLimitReached bool
+	// BrowserDigest is the flow's browser binding. A verify-then-create
+	// invite records it with the identity snapshot, so only the browser that
+	// verified the identity can claim it.
+	BrowserDigest string
 }
 
 type IdentityResolver interface {
-	IdentityKnown(context.Context, IdentityKey) (bool, error)
 	ResolveIdentity(context.Context, Provider, VerifiedIdentity, ResolveContext) (ResolveOutcome, error)
 }
 
@@ -1031,23 +1058,6 @@ type Resolver struct {
 
 func NewResolver(queries ModesQueries, writer audit.Writer, pool *pgxpool.Pool) *Resolver {
 	return &Resolver{queries: queries, audit: writer, pool: pool}
-}
-
-func (r *Resolver) IdentityKnown(ctx context.Context, key IdentityKey) (bool, error) {
-	if key.Issuer == "" || key.Subject == "" {
-		return false, errors.New("federation: incomplete identity key")
-	}
-	_, err := r.queries.GetAccountIdentityByIssuerSub(ctx, db.GetAccountIdentityByIssuerSubParams{
-		UpstreamIss: key.Issuer,
-		UpstreamSub: key.Subject,
-	})
-	if err == nil {
-		return true, nil
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return false, fmt.Errorf("federation: identity lookup: %w", err)
 }
 
 func (r *Resolver) ResolveIdentity(ctx context.Context, provider Provider, identity VerifiedIdentity, resolution ResolveContext) (ResolveOutcome, error) {
@@ -1083,7 +1093,7 @@ func (r *Resolver) ResolveIdentity(ctx context.Context, provider Provider, ident
 			requireLocal = true
 		}
 		if requireLocal {
-			return attachInviteIdentity(ctx, r.queries, r.audit, &row, &identity, resolution.EnrollmentToken, upstreamData, r.pool)
+			return attachInviteIdentity(ctx, r.queries, r.audit, &row, &identity, resolution.EnrollmentToken, resolution.BrowserDigest, upstreamData, r.pool)
 		}
 		return applyInviteProvision(ctx, r.queries, r.audit, &row, &identity, resolution.EnrollmentToken, upstreamData, r.pool, resolution.AccountLimitReached)
 	case IntentLogin:
@@ -1110,7 +1120,7 @@ func (r *Resolver) ResolveIdentity(ctx context.Context, provider Provider, ident
 
 func (r *Resolver) resolveLink(ctx context.Context, provider *resolverProvider, identity *VerifiedIdentity, accountID int32, upstreamData []byte) (ResolveOutcome, error) {
 	email := identityEmail(identity)
-	if provider.RequireVerifiedEmail && identity.EmailVerificationSupported && !identity.EmailVerified {
+	if (provider.RequireVerifiedEmail || len(provider.AllowedDomains) > 0) && identity.EmailVerificationSupported && !identity.EmailVerified {
 		return ResolveOutcome{}, NewFailure(FailureEmailNotVerified, map[string]any{"upstream_iss": identity.Issuer})
 	}
 	if len(provider.AllowedDomains) > 0 && !domainAllowed(email, provider.AllowedDomains) {

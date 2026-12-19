@@ -213,6 +213,7 @@ func (s *Server) handlePreviewEnrollment(ctx context.Context, in *previewIn) (*p
 	if err != nil {
 		return nil, authErrToHuma(err)
 	}
+	*e = inviteSnapshotFor(*e, inviteIdentityTokenFromContext(ctx))
 	out := contract.EnrollmentPreview{
 		Intent:         e.Intent,
 		ExpiresAt:      e.ExpiresAt.Time,
@@ -395,6 +396,7 @@ func (s *Server) handleEnrollmentBeginHTTP(w http.ResponseWriter, r *http.Reques
 		writeAuthErr(w, err)
 		return
 	}
+	*e = inviteSnapshotFor(*e, s.inviteIdentityToken(r))
 
 	var body enrollBeginBody
 	if r.ContentLength > 0 {
@@ -564,6 +566,7 @@ func (s *Server) handleEnrollmentCompleteHTTP(w http.ResponseWriter, r *http.Req
 		writeAuthErr(w, err)
 		return
 	}
+	*consumed = inviteSnapshotFor(*consumed, s.inviteIdentityToken(r))
 
 	var (
 		acct              db.Account

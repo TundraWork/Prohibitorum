@@ -393,6 +393,7 @@ func NewServer(ctx context.Context) (*Server, error) {
 	router.Use(requestBodyLimitMW)
 	router.Use(requestMetaMW(clientIPResolver.IP))
 	router.Use(browserKeyMW(config))
+	router.Use(inviteIdentityMW(config))
 	browserSessions := sessstore.NewManager(config, queries, sessionStore, clientIPResolver.IP)
 	router.Use(browserSessions.LoadSession())
 	router.Use(diagnosticCaptureMW(diagStore))
@@ -787,7 +788,7 @@ func (s *Server) registerOperations() {
 	registerOpHTTP(s.router, "POST", "/api/prohibitorum/enrollments/{token}/register/begin", publicReq, s.handleEnrollmentBeginHTTP)
 	registerOpHTTP(s.router, "POST", "/api/prohibitorum/enrollments/{token}/register/complete", publicReq, s.handleEnrollmentCompleteHTTP)
 	registerOpHTTP(s.router, "POST", "/api/prohibitorum/enrollments/{token}/password-totp/verify", publicReq, s.handleEnrollmentPasswordTOTPVerifyHTTP)
-	registerOpHTTP(s.router, "GET", "/api/prohibitorum/enrollments/{token}/start-federation", publicReq, s.handleEnrollmentStartFederationHTTP)
+	registerOpHTTP(s.router, "POST", "/api/prohibitorum/enrollments/{token}/start-federation", publicReq, s.handleEnrollmentStartFederationHTTP)
 
 	// /me
 	registerOp(mgmt, contract.OperationGetMe, s.handleGetMe, sessionReq)

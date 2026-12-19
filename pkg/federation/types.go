@@ -114,17 +114,11 @@ type ActionInput struct {
 	AccessToken string
 }
 
-type IdentityKey struct {
-	Issuer  string
-	Subject string
-}
-
 type AdvanceResult struct {
-	Next      *NextAction
-	Identity  *VerifiedIdentity
-	Candidate *IdentityKey
-	State     json.RawMessage
-	Avatar    *AvatarDelivery
+	Next     *NextAction
+	Identity *VerifiedIdentity
+	State    json.RawMessage
+	Avatar   *AvatarDelivery
 }
 
 // AvatarDelivery carries avatar-only data from a terminal adapter result to

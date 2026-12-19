@@ -206,14 +206,42 @@ func classifyDestination(addr netip.Addr) destinationClass {
 // given allow_private policy. Public is always allowed; private is allowed
 // only when allowPrivate is true; alwaysBlocked is never allowed.
 func ipDestinationAllowed(addr netip.Addr, allowPrivate bool) bool {
+	return destinationAllowed(addr, allowPrivate, false)
+}
+
+// destinationAllowed is ipDestinationAllowed for a request that may be
+// plaintext: an http request reaches only a private address, and only under
+// allowPrivate, so allow_private_network never sends a token request or a
+// JWKS fetch unencrypted across the internet.
+func destinationAllowed(addr netip.Addr, allowPrivate, plaintext bool) bool {
 	switch classifyDestination(addr) {
 	case destinationPublic:
-		return true
+		return !plaintext
 	case destinationPrivate:
 		return allowPrivate
 	default:
 		return false
 	}
+}
+
+// plaintextKey marks a dial made for a plaintext http request.
+type plaintextKey struct{}
+
+func plaintextDial(ctx context.Context) bool {
+	plaintext, _ := ctx.Value(plaintextKey{}).(bool)
+	return plaintext
+}
+
+// plaintextMarkingTransport tells the dial screen which requests are
+// plaintext. http.Transport keys its idle connections by scheme, so an
+// https request never reuses a connection dialed for http, or the reverse.
+type plaintextMarkingTransport struct{ base http.RoundTripper }
+
+func (t plaintextMarkingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL != nil && req.URL.Scheme == "http" {
+		req = req.WithContext(context.WithValue(req.Context(), plaintextKey{}, true))
+	}
+	return t.base.RoundTrip(req)
 }
 
 // isBlockedDialIP is retained as a thin wrapper for any legacy caller that
@@ -255,8 +283,8 @@ func (netDefaultResolver) LookupNetIP(ctx context.Context, network, host string)
 // multicast, unspecified, documentation, benchmark, reserved, and CGNAT
 // remain blocked. A non-IP literal (which should never reach Control) fails
 // closed.
-func screenDialControl(allowPrivate bool) func(network, address string, c syscall.RawConn) error {
-	return func(_, address string, _ syscall.RawConn) error {
+func screenDialControl(allowPrivate bool) func(ctx context.Context, network, address string, c syscall.RawConn) error {
+	return func(ctx context.Context, _, address string, _ syscall.RawConn) error {
 		host, _, err := net.SplitHostPort(address)
 		if err != nil {
 			return fmt.Errorf("federation/oidc: malformed dial address %q: %w", address, err)
@@ -267,7 +295,7 @@ func screenDialControl(allowPrivate bool) func(network, address string, c syscal
 			// unexpected — fail closed.
 			return fmt.Errorf("%w: non-IP literal %q", errBlockedDialTarget, host)
 		}
-		if !ipDestinationAllowed(addr, allowPrivate) {
+		if !destinationAllowed(addr, allowPrivate, plaintextDial(ctx)) {
 			return fmt.Errorf("%w: %s", errBlockedDialTarget, addr)
 		}
 		return nil
@@ -306,7 +334,7 @@ func screenedDialContext(
 			return nil, fmt.Errorf("%w: %q (no dns answers)", errBlockedDialTarget, host)
 		}
 		for _, addr := range addrs {
-			if !ipDestinationAllowed(addr, allowPrivate) {
+			if !destinationAllowed(addr, allowPrivate, plaintextDial(ctx)) {
 				return nil, fmt.Errorf("%w: %s resolves to %s", errBlockedDialTarget, host, addr)
 			}
 		}
@@ -401,7 +429,9 @@ func hardenedHTTPClient(allowPrivate bool, maxBytes int64) *http.Client {
 	dialer := &net.Dialer{
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
-		Control:   screenDialControl(allowPrivate),
+		// ControlContext rather than Control: the request context says
+		// whether the dial is for plaintext http.
+		ControlContext: screenDialControl(allowPrivate),
 	}
 	transport := &http.Transport{
 		// screenedDialContext resolves every hostname and screens EVERY DNS
@@ -416,7 +446,7 @@ func hardenedHTTPClient(allowPrivate bool, maxBytes int64) *http.Client {
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 	return &http.Client{
-		Transport: userAgentTransport{base: cappingTransport{base: transport, max: maxBytes}},
+		Transport: userAgentTransport{base: cappingTransport{base: plaintextMarkingTransport{base: transport}, max: maxBytes}},
 		Timeout:   federationHTTPTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxFederationRedirects {
@@ -514,6 +544,21 @@ func validateOutboundURL(raw, label string) error {
 	}
 	if u.Host == "" || !u.IsAbs() {
 		return fmt.Errorf("federation/oidc: %s must be an absolute URL", label)
+	}
+	return nil
+}
+
+// ValidatePrivatePlaintextHost is the save-time half of the plaintext rule
+// for an allow_private_network provider: an http address whose host is an IP
+// literal must be a private one. A host name passes here; the dial screen
+// refuses plaintext to any public address it resolves to.
+func ValidatePrivatePlaintextHost(host string) error {
+	addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
+		return nil
+	}
+	if classifyDestination(addr) != destinationPrivate {
+		return fmt.Errorf("federation/oidc: http is allowed only to a private address, not %s", addr)
 	}
 	return nil
 }

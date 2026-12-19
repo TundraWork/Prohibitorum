@@ -21,7 +21,7 @@ func TestInviteRequireLocalCallbackStoresSnapshotWithoutAccount(t *testing.T) {
 	h.op.SetPicture("https://mockop.example/requirelocal.png")
 
 	loc, resp := h.driveStartFederation(t, "tok-requirelocal", "/me", slug)
-	if resp.StatusCode != http.StatusFound {
+	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("start-federation: status %d", resp.StatusCode)
 	}
 	code, state, iss := driveAuthorize(t, loc)

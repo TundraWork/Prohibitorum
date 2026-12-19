@@ -165,6 +165,9 @@ func validateEndpoint(raw string, private bool) error {
 	if !private {
 		return federationcore.ValidateOutboundURL(raw)
 	}
+	if u.Scheme == "http" {
+		return federationcore.ValidatePrivatePlaintextHost(u.Hostname())
+	}
 	return nil
 }
 
@@ -189,13 +192,22 @@ func validateConfig(c Config) error {
 	default:
 		return errors.New("federation/oidc: invalid token auth method")
 	}
+	// The authorization code is bound to this flow by PKCE S256, or, with
+	// PKCE off, by the nonce in a signed ID token from the token endpoint
+	// (RFC 9700 2.1.1). off therefore needs the ID token to be verifiable,
+	// and a sign-in whose token response carries none fails rather than
+	// falling back to UserInfo. plain sends the verifier in the front channel
+	// and binds nothing.
 	switch c.PKCEMethod {
-	case "S256", "plain", "off":
+	case "S256", "off":
 	default:
 		return errors.New("federation/oidc: invalid PKCE method")
 	}
 	if c.TokenAuthMethod == "none" && c.PKCEMethod != "S256" {
 		return errors.New("federation/oidc: public clients require S256")
+	}
+	if c.PKCEMethod == "off" && (c.Endpoints.JWKS != nil && *c.Endpoints.JWKS == jwksNone || !slices.Contains(c.Scopes, "openid")) {
+		return errors.New("federation/oidc: PKCE off requires an ID token: the openid scope and a JWKS endpoint, or S256")
 	}
 	// Both checks name a setting the ID token needs: the upstream issues one
 	// only for the openid scope, and JWKS none leaves nothing to verify it

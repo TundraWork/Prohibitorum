@@ -192,9 +192,6 @@ func (a *Adapter) Begin(ctx context.Context, provider federationcore.Provider, b
 	}
 	challengeDigest := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(challengeDigest[:])
-	if config.PKCEMethod == "plain" {
-		challenge = verifier
-	}
 	if config.PKCEMethod == "off" {
 		challenge = ""
 	}
@@ -302,6 +299,12 @@ func (a *Adapter) Advance(ctx context.Context, provider federationcore.Provider,
 	// supported with email_verified defaulting to false, so
 	// requireVerifiedEmail keeps enforcing its gate instead of being skipped.
 	if tokens.IDToken == "" {
+		// Without PKCE only the ID token's nonce ties the code to this
+		// flow; a code exchanged without one may be someone else's.
+		if state.Resolved.PKCEMethod == "off" {
+			err := errors.New("federation/oidc: token response carries no id_token and PKCE is off")
+			return federationcore.AdvanceResult{}, federationcore.NewFailureWithCause(federationcore.FailureUpstreamNoIdentity, nil, err)
+		}
 		claims, err := client.UserInfoRaw(ctx, tokens.AccessToken, tokens.TokenType)
 		if err != nil {
 			return federationcore.AdvanceResult{}, federationcore.NewFailureWithCause(federationcore.FailureUpstreamNoIdentity, nil, err)
@@ -319,7 +322,7 @@ func (a *Adapter) Advance(ctx context.Context, provider federationcore.Provider,
 		avatarURL := ClaimString(claims, pictureClaim)
 		identity := &federationcore.VerifiedIdentity{
 			Issuer: state.ExpectedIss, Subject: subject, Email: email,
-			EmailVerified: ClaimBool(claims, "email_verified"), EmailVerificationSupported: true,
+			EmailVerified: emailClaim == standardEmailClaim && ClaimBool(claims, "email_verified"), EmailVerificationSupported: true,
 			Username: ClaimString(claims, usernameClaim), DisplayName: ClaimString(claims, displayClaim),
 			AvatarURL: avatarURL, UserInfoFallback: true,
 		}
@@ -335,7 +338,7 @@ func (a *Adapter) Advance(ctx context.Context, provider federationcore.Provider,
 
 	identity := &federationcore.VerifiedIdentity{
 		Issuer: tokens.Issuer, Subject: tokens.Subject, Email: email,
-		EmailVerified: tokens.EmailVerified, EmailVerificationSupported: true,
+		EmailVerified: emailClaim == standardEmailClaim && tokens.EmailVerified, EmailVerificationSupported: true,
 		Username: ClaimString(tokens.Raw, usernameClaim), DisplayName: ClaimString(tokens.Raw, displayClaim),
 		AMR: append([]string(nil), tokens.AMR...), AvatarURL: avatarURL,
 	}
@@ -355,6 +358,12 @@ func (a *Adapter) Advance(ctx context.Context, provider federationcore.Provider,
 	}
 	return result, nil
 }
+
+// standardEmailClaim is the one claim email_verified speaks for (OIDC Core
+// 5.1). An address read from any other claim, such as Entra's upn or a
+// profile field the person edits, counts as unverified: the provider has
+// vouched for nothing about it.
+const standardEmailClaim = "email"
 
 // profileClaims returns the claim names login maps into the username, display
 // name, email and picture, with the OIDC defaults for unset overrides.

@@ -6339,11 +6339,6 @@ msgid "app.access.restrict.body"
 msgstr "Only accounts in the selected user groups can use this application. Until you select one, no one can."
 
 #. js-lingui-explicit-id
-#: src/pages/admin/identity-providers/ProviderClaimsSection.tsx
-msgid "admin.federation.claims.domains.hint"
-msgstr "Only email addresses on these domains are accepted. Leave empty to accept all domains."
-
-#. js-lingui-explicit-id
 #: src/pages/admin/identity-providers/provider-options.ts
 msgid "admin.federation.mode.invite.hint"
 msgstr "Only linked accounts can sign in. New accounts require an invitation."
@@ -6352,6 +6347,11 @@ msgstr "Only linked accounts can sign in. New accounts require an invitation."
 #: src/pages/admin/saml-applications/saml-validation.ts
 msgid "admin.saml-apps.acs.default.duplicate"
 msgstr "Only one endpoint can be the default."
+
+#. js-lingui-explicit-id
+#: src/pages/admin/identity-providers/ProviderClaimsSection.tsx
+msgid "admin.federation.claims.domains.hint"
+msgstr "Only verified email addresses on these domains are accepted. Leave empty to accept all domains."
 
 #. js-lingui-explicit-id
 #: src/pages/admin/settings/sign-in-page/SurfaceControls.tsx

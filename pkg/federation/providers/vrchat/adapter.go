@@ -134,7 +134,7 @@ func (a *Adapter) collectIdentity(state adapterState, input federationcore.Actio
 		return federationcore.AdvanceResult{}, err
 	}
 	next := &federationcore.NextAction{Kind: federationcore.ActionPublishProof, Public: map[string]any{"proofUrl": proofURL, "profileUrl": profileURLBase + userID}}
-	return federationcore.AdvanceResult{Next: next, Candidate: &federationcore.IdentityKey{Issuer: issuerURL, Subject: userID}, State: encoded}, nil
+	return federationcore.AdvanceResult{Next: next, State: encoded}, nil
 }
 
 func (a *Adapter) newProofURL() (string, error) {
