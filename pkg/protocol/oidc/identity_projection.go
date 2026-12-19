@@ -46,9 +46,8 @@ var reservedClaimNames = map[string]struct{}{
 	"iss": {}, "sub": {}, "aud": {}, "exp": {}, "iat": {},
 	"auth_time": {}, "sid": {}, "amr": {}, "nonce": {},
 	"acr": {}, "at_hash": {}, "azp": {}, internalAccountClaim: {}, legacyAccountIDClaim: {},
-	"identities": {},
-	"email": {}, "email_verified": {}, "preferred_username": {}, "username": {},
-	"role": {}, "groups": {}, "attributes": {},
+	"identities": {}, "email": {}, "email_verified": {}, "preferred_username": {},
+	"username": {}, "role": {}, "groups": {}, "attributes": {},
 }
 
 var aliasSources = map[string]struct{}{
