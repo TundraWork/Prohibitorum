@@ -76,7 +76,7 @@ pkg/
   server/                 # HTTP wiring, routes mounted from each subsystem
   contract/               # types exposed to dashboard / RPs
   audit/                  # credential_event writer
-  kv/  logx/  errorx/  configx/   # utilities
+  kv/  logx/  errorx/  configx/  textclean/   # utilities
 ```
 
 ## Authentication methods
@@ -221,7 +221,7 @@ There are two kinds, **manual** and **rule**:
 
 - A manual group stores one per-account `allow` or `deny` decision; an absent row is neutral. Upsert changes the effect and clear deletes the decision. Manual decisions cannot target a rule group.
 - A rule group has no members and accepts no manual decisions. Its versioned rule document is a closed JSON AST: `all` and `any` contain non-empty `children`; `not` has one `child`; leaves are `connection.provider`, `connection.protocol`, `login_method`, or `avatar`.
-- Valid leaf values are a known provider slug; protocol `oidc`, `steam`, or `vrchat`; login method `passkey`, `password_totp`, or `federation`; and avatar source `any` or `user_uploaded`. Unknown fields, unknown values, malformed node shapes, nonexistent providers, empty combinators, depth over 8, more than 64 nodes, or more than 32 children are rejected as `invalid_group_rule` with only `{path, reason}`. The existing 64 KiB JSON request limit is the outer bound.
+- Valid leaf values are a known provider slug; protocol `oidc`, `steam`, or `vrchat`; login method `passkey`, `password_totp`, or `federation`; and avatar source `any` or `user_uploaded`. Unknown fields, unknown values, malformed node shapes, nonexistent providers, empty combinators, depth over 8, more than 64 nodes, or more than 32 children are rejected as `invalid_group_rule` with only `{path, reason}`. A rule document over 32 KiB or nested deeper than a valid rule can be is refused before it is decoded; the 64 KiB JSON request limit is the outer bound.
 
 Rule groups have no deny effect and no authorization priority. All rules are independently evaluated from a single live fact snapshot; every matching rule participates in the OR and in claim projection. Presentation order must not be treated as security semantics.
 
