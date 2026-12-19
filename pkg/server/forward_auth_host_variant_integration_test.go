@@ -17,10 +17,12 @@ import (
 	oidcop "prohibitorum/pkg/protocol/oidc"
 )
 
-// TestForwardAuthHostVariantCannotClaimAnotherAppPostgres is PHB-202: the
-// manager of one forward-auth application must not be able to store another
-// application's host under a different spelling (case, trailing dot, port)
-// and so have verify apply its own policy to requests routed to the other.
+// TestForwardAuthHostVariantCannotClaimAnotherAppPostgres is PHB-202: no write
+// may store one forward-auth application's host under a different spelling
+// (case, trailing dot, port) for another, and so have verify apply the other
+// application's policy to requests routed to it. Only an admin may change a
+// forward-auth host at all (PHB-220), so the spellings are tried as an admin;
+// the manager of the weak application is refused before any of them.
 func TestForwardAuthHostVariantCannotClaimAnotherAppPostgres(t *testing.T) {
 	pool := enrollmentLockTestPool(t)
 	ctx := context.Background()
@@ -74,24 +76,31 @@ func TestForwardAuthHostVariantCannotClaimAnotherAppPostgres(t *testing.T) {
 	}
 
 	attacker := &db.Account{ID: attackerID, Username: "attacker-" + suffix, Role: "user"}
+	admin := &db.Account{ID: attackerID, Username: "attacker-" + suffix, Role: "admin"}
 	s := &Server{queries: queries}
+	put := func(actor *db.Account, host string) *httptest.ResponseRecorder {
+		body := `{"displayName":"Weak","host":"` + strings.ReplaceAll(host, "`", "\\u0060") + `"}`
+		req := withClientID(httptest.NewRequest("PUT", "/api/prohibitorum/forward-auth-apps/"+weakID, strings.NewReader(body)), weakID)
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(authn.WithSession(req.Context(), &authn.Session{
+			Account: actor,
+			Data:    &authn.SessionData{SessionID: "sid", AccountID: attackerID},
+		}))
+		rr := httptest.NewRecorder()
+		s.handleUpdateForwardAuthAppHTTP(rr, req)
+		return rr
+	}
+	if rr := put(attacker, "Strict-"+suffix+".EXAMPLE.com"); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "permission_denied") {
+		t.Fatalf("manager moved the weak app's host: %d %s, want permission_denied", rr.Code, rr.Body.String())
+	}
 	for _, variant := range []struct{ host, code string }{
 		{"Strict-" + suffix + ".EXAMPLE.com", "forward_auth_host_taken"},
 		{strictHost + ".", "forward_auth_host_taken"},
 		{strictHost + ":443", "invalid_forward_auth_host"},
 		{"x.example.com`) || Host(`" + strictHost, "invalid_forward_auth_host"},
 	} {
-		body := `{"displayName":"Weak","host":"` + strings.ReplaceAll(variant.host, "`", "\\u0060") + `"}`
-		req := withClientID(httptest.NewRequest("PUT", "/api/prohibitorum/forward-auth-apps/"+weakID, strings.NewReader(body)), weakID)
-		req.Header.Set("Content-Type", "application/json")
-		req = req.WithContext(authn.WithSession(req.Context(), &authn.Session{
-			Account: attacker,
-			Data:    &authn.SessionData{SessionID: "sid", AccountID: attackerID},
-		}))
-		rr := httptest.NewRecorder()
-		s.handleUpdateForwardAuthAppHTTP(rr, req)
-		if rr.Code == http.StatusOK || !strings.Contains(rr.Body.String(), variant.code) {
-			t.Fatalf("manager set the weak app's host to %q: %d %s, want %s", variant.host, rr.Code, rr.Body.String(), variant.code)
+		if rr := put(admin, variant.host); rr.Code == http.StatusOK || !strings.Contains(rr.Body.String(), variant.code) {
+			t.Fatalf("admin set the weak app's host to %q: %d %s, want %s", variant.host, rr.Code, rr.Body.String(), variant.code)
 		}
 	}
 	var stored string
