@@ -12,6 +12,12 @@ const (
 	maxRuleDepth    = 8
 	maxRuleNodes    = 64
 	maxRuleChildren = 32
+	// maxRuleBytes and maxRuleJSONDepth bound a rule document before it is
+	// decoded. A rule at maxRuleNodes with long provider slugs is about 13 KB
+	// of compact JSON; each condition level is an object inside a children
+	// array, two JSON levels, under the document and condition objects.
+	maxRuleBytes     = 32 << 10
+	maxRuleJSONDepth = 2*maxRuleDepth + 2
 )
 
 // Rule is the versioned, closed rule document assigned to an application group.
@@ -44,6 +50,9 @@ func (e *RuleError) Error() string {
 
 // ParseAndValidateRule parses one closed rule document and validates its bounded AST.
 func ParseAndValidateRule(raw []byte, knownProviders map[string]struct{}) (Rule, error) {
+	if err := checkRuleShape(raw); err != nil {
+		return Rule{}, err
+	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 
@@ -78,6 +87,36 @@ func ParseAndValidateRule(raw []byte, knownProviders map[string]struct{}) (Rule,
 		return Rule{}, err
 	}
 	return Rule{Version: *wire.Version.value, Condition: condition}, nil
+}
+
+// checkRuleShape refuses a document too large or nested too deep to be a
+// valid rule, in one streaming pass. The decode below re-reads each condition
+// level's subtree, so its cost grows with the square of the depth; the limits
+// are checked again on the decoded tree by validateCondition.
+func checkRuleShape(raw []byte) error {
+	if len(raw) > maxRuleBytes {
+		return ruleError("$", "max_nodes_exceeded")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	depth := 0
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return ruleError("$", "invalid_json")
+		}
+		switch token {
+		case json.Delim('{'), json.Delim('['):
+			depth++
+			if depth > maxRuleJSONDepth {
+				return ruleError("$", "max_depth_exceeded")
+			}
+		case json.Delim('}'), json.Delim(']'):
+			depth--
+		}
+	}
 }
 
 type ruleWire struct {

@@ -128,3 +128,16 @@ func TestExtract(t *testing.T) {
 		})
 	}
 }
+
+// A proxy that appends its own X-Forwarded-For line (HAProxy's option
+// forwardfor) leaves the client's line first. The lines are one list in
+// order, so the walk from the right reaches the proxy's entry first.
+func TestExtractForwardedReadsEveryXFFLine(t *testing.T) {
+	cfg := Config{Strategy: Forwarded, TrustedProxies: cidrs(t, "203.0.113.0/24")}
+	r := &http.Request{RemoteAddr: "203.0.113.7:5000", Header: http.Header{}}
+	r.Header.Add("X-Forwarded-For", "198.51.100.99")
+	r.Header.Add("X-Forwarded-For", "192.0.2.44")
+	if got := Extract(r, cfg); got != "192.0.2.44" {
+		t.Fatalf("Extract = %q, want the proxy-appended 192.0.2.44", got)
+	}
+}

@@ -845,3 +845,35 @@ func TestTokenPostChannelCodeExchange(t *testing.T) {
 		t.Fatalf("scope = %q", resp.Scope)
 	}
 }
+
+// The client-authenticated endpoints refuse an oversized form before client
+// authentication runs, so a queued argon2id check never holds a large body.
+func TestClientEndpointsRefuseOversizedFormBeforeAuth(t *testing.T) {
+	orig := verifyClientSecret
+	verifyClientSecret = func(context.Context, string, string) (bool, error) {
+		t.Error("client secret verified for an oversized form")
+		return false, nil
+	}
+	t.Cleanup(func() { verifyClientSecret = orig })
+
+	big := strings.Repeat("A", 2*maxClientRequestBody)
+	cases := []struct {
+		name   string
+		req    *http.Request
+		handle func(*Provider) http.HandlerFunc
+	}{
+		{"token", tokenReq(codeExchangeForm(big, testVerifier, testRedirect)), func(p *Provider) http.HandlerFunc { return p.HandleToken }},
+		{"introspect", introspectReq(big), func(p *Provider) http.HandlerFunc { return p.HandleIntrospect }},
+		{"revoke", revokeReq(big), func(p *Provider) http.HandlerFunc { return p.HandleRevoke }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTokenHarness(t)
+			rec := httptest.NewRecorder()
+			tc.handle(h.p)(rec, tc.req)
+			if rec.Code != http.StatusBadRequest || decodeError(t, rec) != errCodeInvalidRequest {
+				t.Fatalf("status = %d body %s, want 400 invalid_request", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}

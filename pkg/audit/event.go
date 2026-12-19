@@ -6,11 +6,18 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"prohibitorum/pkg/db"
+	"prohibitorum/pkg/textclean"
 )
+
+// maxDetailString bounds each string in a record's Detail. Detail values are
+// codes, identifiers and short names; a longer value is cut rather than
+// stored whole.
+const maxDetailString = 1024
 
 type Factor string
 
@@ -129,6 +136,11 @@ func (w *dbWriter) Record(ctx context.Context, r Record) error {
 	if r.UserAgent == "" {
 		r.UserAgent = uaFromCtx(ctx)
 	}
+	// Request text arrives as the client sent it. PostgreSQL refuses invalid
+	// UTF-8 in text and a NUL escape in jsonb, and either would drop the whole
+	// row, so both are cleaned and bounded here.
+	r.UserAgent = textclean.UserAgent(r.UserAgent)
+	r.Detail = cleanDetail(r.Detail)
 
 	if id, ok := patFromCtx(ctx); ok {
 		if _, set := r.Detail["pat_id"]; !set {
@@ -172,6 +184,55 @@ func (w *dbWriter) Record(ctx context.Context, r Record) error {
 		return fmt.Errorf("audit: insert credential_event: %w", err)
 	}
 	return nil
+}
+
+// cleanDetail returns a copy of detail whose strings, at any depth, are valid
+// UTF-8 without NUL and at most maxDetailString bytes. Other values pass
+// through.
+func cleanDetail(detail map[string]any) map[string]any {
+	if detail == nil {
+		return nil
+	}
+	out := make(map[string]any, len(detail))
+	for k, v := range detail {
+		out[cleanDetailString(k)] = cleanDetailValue(v)
+	}
+	return out
+}
+
+func cleanDetailValue(v any) any {
+	switch v := v.(type) {
+	case string:
+		return cleanDetailString(v)
+	case []string:
+		out := make([]string, len(v))
+		for i, s := range v {
+			out[i] = cleanDetailString(s)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, e := range v {
+			out[i] = cleanDetailValue(e)
+		}
+		return out
+	case map[string]any:
+		return cleanDetail(v)
+	case map[string]string:
+		out := make(map[string]string, len(v))
+		for k, s := range v {
+			out[cleanDetailString(k)] = cleanDetailString(s)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func cleanDetailString(s string) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	s = strings.ReplaceAll(s, "\x00", "")
+	return textclean.Truncate(s, maxDetailString)
 }
 
 // ParseIPOrNil returns the parsed address or nil on any parse failure.

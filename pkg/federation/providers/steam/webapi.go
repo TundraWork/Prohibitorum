@@ -26,7 +26,14 @@ func FetchSummary(ctx context.Context, hc *http.Client, apiKey, steamID string) 
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return Summary{}, fmt.Errorf("steam: player summaries: %w", err)
+		// The *url.Error names the full request URL, query and API key
+		// included, and the failure reaches the operator log. Keep its
+		// operation and cause, and name only the endpoint.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return Summary{}, fmt.Errorf("steam: player summaries: %s %s: %w", ue.Op, summaryEndpoint, ue.Err)
+		}
+		return Summary{}, errors.New("steam: player summaries: request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

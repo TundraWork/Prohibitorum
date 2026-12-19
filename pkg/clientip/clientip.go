@@ -47,7 +47,9 @@ func Extract(r *http.Request, cfg Config) string {
 		if !trusted(peer, cfg.TrustedProxies) {
 			return peer
 		}
-		if c := clientFromXFF(r.Header.Get("X-Forwarded-For"), cfg.TrustedProxies); c != "" {
+		// A proxy may append its own line instead of extending the last
+		// one; the lines read in order are one list.
+		if c := clientFromXFF(strings.Join(r.Header.Values("X-Forwarded-For"), ","), cfg.TrustedProxies); c != "" {
 			return c
 		}
 		return peer

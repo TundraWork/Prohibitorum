@@ -9,17 +9,12 @@ package server
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/authn"
 	"prohibitorum/pkg/branding"
 )
-
-// maxIconRead is one byte past the 5 MiB limit so we can detect oversized
-// payloads before handing off to ProcessIcon (which re-checks internally).
-const maxIconRead = 5<<20 + 1
 
 // PUT /api/prohibitorum/admin/settings  {"instanceName":"..."}
 // Registered via registerAdminBodyOpHTTP — admin role enforced by the route.
@@ -47,7 +42,7 @@ func (s *Server) handlePutInstanceNameHTTP(w http.ResponseWriter, r *http.Reques
 // Registered via plain registerOpHTTP(admin) because the admin body controls
 // reject non-JSON content-types and cap bodies.
 func (s *Server) handlePutInstanceIconHTTP(w http.ResponseWriter, r *http.Request) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxIconRead))
+	raw, err := readUploadedImage(w, r)
 	if err != nil {
 		writeAuthErr(w, authn.ErrBadRequest())
 		return

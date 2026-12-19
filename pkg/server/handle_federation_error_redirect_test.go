@@ -74,7 +74,7 @@ func TestFederationLogin_BeginError_ForwardsReturnTo(t *testing.T) {
 	if query.Get("error") != "federation_state_invalid" {
 		t.Errorf("error: want federation_state_invalid, got %q", query.Get("error"))
 	}
-	if _, named := query["federationName"]; named {
+	if _, named := query["federation"]; named {
 		t.Errorf("an unknown slug must not be named, got %q", loc)
 	}
 }
@@ -123,8 +123,8 @@ func TestFederationCallback_UpstreamError_RedirectsToErrorPage(t *testing.T) {
 		t.Errorf("ref mismatch: Location has %q, audit has %q", locRef, auditRef)
 	}
 	// The enabled provider is named for the /error page.
-	if got := query.Get("federationName"); got != "Mock OP" {
-		t.Errorf("federationName: want %q, got %q (Location=%q)", "Mock OP", got, loc)
+	if got := query.Get("federation"); got != "mockop" || query.Has("federationName") {
+		t.Errorf("federation: want %q and no name, got %q (Location=%q)", "mockop", got, loc)
 	}
 }
 
@@ -160,7 +160,7 @@ func TestFederationCallback_UpstreamError_OmitsNameForUnknownOrDisabledProvider(
 			if query.Get("error") != "upstream_error" || query.Get("ref") == "" {
 				t.Fatalf("Location = %q, want upstream_error with a ref", loc)
 			}
-			if _, named := query["federationName"]; named {
+			if _, named := query["federation"]; named {
 				t.Fatalf("Location named a provider the public list hides: %q", loc)
 			}
 		})
@@ -268,8 +268,8 @@ func TestIdentityLinkCallback_UpstreamError_RedirectsToErrorPage(t *testing.T) {
 		if locRef := query.Get("ref"); locRef != auditRef {
 			t.Errorf("ref mismatch: Location=%q audit=%q", locRef, auditRef)
 		}
-		if got := query.Get("federationName"); got != "Mock OP" {
-			t.Errorf("federationName: want %q, got %q (Location=%q)", "Mock OP", got, loc)
+		if got := query.Get("federation"); got != "mockop" || query.Has("federationName") {
+			t.Errorf("federation: want %q and no name, got %q (Location=%q)", "mockop", got, loc)
 		}
 		break
 	}
@@ -295,7 +295,7 @@ func TestIdentityLinkCallback_UpstreamError_OmitsNameForUnknownSlug(t *testing.T
 	if query.Get("error") != "upstream_error" || query.Get("ref") == "" {
 		t.Fatalf("Location = %q, want upstream_error with a ref", loc)
 	}
-	if _, named := query["federationName"]; named {
+	if _, named := query["federation"]; named {
 		t.Fatalf("Location named an unknown provider: %q", loc)
 	}
 }

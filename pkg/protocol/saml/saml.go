@@ -183,6 +183,8 @@ func samlFailureReason(err error) string {
 		return "xml_dtd_rejected"
 	case errors.Is(err, errDuplicateID):
 		return "xml_duplicate_id"
+	case errors.Is(err, errXMLTooComplex):
+		return "xml_too_complex"
 	case errors.Is(err, ErrStaleRequest):
 		return "request_stale"
 	case errors.Is(err, ErrReplayedRequest):

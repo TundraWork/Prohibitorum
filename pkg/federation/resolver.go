@@ -19,6 +19,7 @@ import (
 	"prohibitorum/pkg/authn"
 	inviteenrollment "prohibitorum/pkg/credential/enrollment"
 	"prohibitorum/pkg/db"
+	"prohibitorum/pkg/textclean"
 )
 
 var ErrLocalUsernameRequired = errors.New("federation: local username required")
@@ -148,8 +149,22 @@ func Resolve(
 	if err != nil {
 		return ResolveOutcome{}, err
 	}
-	return resolve(ctx, q, w, &resolverIDP, identity, identity.Username, upstreamData, pool)
+	cleaned := *identity
+	cleaned.DisplayName = upstreamDisplayName(identity.DisplayName)
+	return resolve(ctx, q, w, &resolverIDP, &cleaned, cleaned.Username, upstreamData, pool)
 }
+
+// upstreamDisplayName holds a provider's display name to the local rule
+// (account.ValidateDisplayName) before any account is created or updated
+// with it: control characters are dropped, the name is cut to 128 bytes on a
+// character boundary and trimmed. A name with nothing left is empty, which
+// every caller already replaces with the username.
+func upstreamDisplayName(name string) string {
+	return strings.TrimSpace(textclean.Line(name, maxDisplayNameBytes))
+}
+
+// maxDisplayNameBytes is account.ValidateDisplayName's length limit.
+const maxDisplayNameBytes = 128
 
 func resolve(
 	ctx context.Context,
@@ -540,7 +555,7 @@ func applyInviteProvision(
 			emitFail(ctx, w, idp, identity, "identity_conflict", map[string]any{
 				"bound_account_id": existing.AccountID,
 			})
-			return ResolveOutcome{}, authn.ErrFederationIdentityConflict(idp.DisplayName)
+			return ResolveOutcome{}, authn.ErrFederationIdentityConflict(idp.Slug, idp.DisplayName)
 		case !errors.Is(err, pgx.ErrNoRows):
 			return ResolveOutcome{}, fmt.Errorf("federation: authoritative identity lookup: %w", err)
 		}
@@ -578,7 +593,7 @@ func applyInviteProvision(
 			emitFail(ctx, w, idp, identity, "invite_slug_mismatch", map[string]any{
 				"enrollment_expected_slug": bound,
 			})
-			return ResolveOutcome{}, authn.ErrFederationInviteProviderMismatch(idp.DisplayName)
+			return ResolveOutcome{}, authn.ErrFederationInviteProviderMismatch(idp.Slug, idp.DisplayName)
 		}
 
 		username := identity.Username
@@ -680,7 +695,7 @@ func applyInviteProvision(
 				// the authoritative lookup and this insert. Same collapse
 				// onto invite_required; the rollback re-opens the invite.
 				emitFail(ctx, w, idp, identity, "identity_conflict", nil)
-				return ResolveOutcome{}, authn.ErrFederationIdentityConflict(idp.DisplayName)
+				return ResolveOutcome{}, authn.ErrFederationIdentityConflict(idp.Slug, idp.DisplayName)
 			}
 			return ResolveOutcome{}, fmt.Errorf("federation/oidc: insert account_identity: %w", err)
 		}
@@ -750,7 +765,7 @@ func attachInviteIdentity(
 			UpstreamSub: identity.Subject,
 		}); err == nil {
 			emitFail(ctx, w, idp, identity, "identity_conflict", nil)
-			return ResolveOutcome{}, authn.ErrFederationIdentityConflict(idp.DisplayName)
+			return ResolveOutcome{}, authn.ErrFederationIdentityConflict(idp.Slug, idp.DisplayName)
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return ResolveOutcome{}, fmt.Errorf("federation: authoritative identity lookup: %w", err)
 		}
@@ -772,7 +787,7 @@ func attachInviteIdentity(
 			emitFail(ctx, w, idp, identity, "invite_slug_mismatch", map[string]any{
 				"enrollment_expected_slug": bound,
 			})
-			return ResolveOutcome{}, authn.ErrFederationInviteProviderMismatch(idp.DisplayName)
+			return ResolveOutcome{}, authn.ErrFederationInviteProviderMismatch(idp.Slug, idp.DisplayName)
 		}
 
 		avatarURL := pgtype.Text{}
@@ -1047,6 +1062,7 @@ func (r *Resolver) ResolveIdentity(ctx context.Context, provider Provider, ident
 	if err != nil {
 		return ResolveOutcome{}, err
 	}
+	identity.DisplayName = upstreamDisplayName(identity.DisplayName)
 	switch resolution.Intent {
 	case IntentLink:
 		if resolution.LinkAccountID == nil || *resolution.LinkAccountID <= 0 {

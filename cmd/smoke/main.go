@@ -1060,7 +1060,7 @@ func main() {
 	negClient1, _ := newFederationClient(*baseURL)
 	opSrv.SetClaims("ext-user-99", "ext99@example.com", false, "extuser99", "Ext 99")
 	if err := expectFederationCallbackError(negClient1, *baseURL, "mockop",
-		"email_not_verified", "Mock OP"); err != nil {
+		"email_not_verified", true); err != nil {
 		log.Fatalf("negative email_not_verified: %v", err)
 	}
 	log.Printf("  /callback → 302 /error?error=email_not_verified ✓")
@@ -1071,7 +1071,7 @@ func main() {
 	// a new account with that name; existing local account wins).
 	opSrv.SetClaims("ext-collide-1", "collide@example.com", true, *username, "Collider")
 	if err := expectFederationCallbackError(negClient2, *baseURL, "mockop",
-		"username_collision", ""); err != nil {
+		"username_collision", false); err != nil {
 		log.Fatalf("negative username_collision: %v", err)
 	}
 	log.Printf("  /callback → 302 /error?error=username_collision ✓")
@@ -1097,10 +1097,10 @@ func main() {
 	negClient4, _ := newFederationClient(*baseURL)
 	opSrv.FailWithError("access_denied", "user denied")
 	if err := expectFederationCallbackError(negClient4, *baseURL, "mockop",
-		"upstream_error", "Mock OP"); err != nil {
+		"upstream_error", true); err != nil {
 		log.Fatalf("negative upstream_error: %v", err)
 	}
-	log.Printf("  /callback → 302 /error?error=upstream_error&federationName=Mock+OP ✓")
+	log.Printf("  /callback → 302 /error?error=upstream_error&federation=mockop ✓")
 
 	step(fmt.Sprintf("federation %d/%d — GET /me/identities (as federated user)", 14, nFederation))
 	// Restore valid claims and re-login as ext-user-1.
@@ -1130,10 +1130,10 @@ func main() {
 	negClient5, _ := newFederationClient(*baseURL)
 	opSrv.SetClaims("ext-unknown-9", "unknown@example.com", true, "extuser-unknown", "Unknown")
 	if err := expectFederationCallbackError(negClient5, *baseURL, "mockop-link",
-		"link_required", "Mock OP (link-only)"); err != nil {
+		"link_required", true); err != nil {
 		log.Fatalf("negative link_required: %v", err)
 	}
-	log.Printf("  link_only /callback → 302 /error?error=link_required&federationName=… ✓")
+	log.Printf("  link_only /callback → 302 /error?error=link_required&federation=mockop-link ✓")
 
 	// --- Self-service link from smoke-admin (with sudo) ---------------------
 
@@ -8899,9 +8899,10 @@ func driveFederationLogin(c *client, baseURL, slug, returnTo string) error {
 // to observe the 302 + Location header directly.
 // On success returns nil; on any divergence, returns a descriptive error.
 // expectFederationCallbackError drives a login to the callback and expects a
-// 302 to /error with wantCode. wantName is the provider name the redirect must
-// carry as federationName, or "" when it must carry none.
-func expectFederationCallbackError(c *client, baseURL, slug string, wantCode, wantName string) error {
+// 302 to /error with wantCode. named reports whether the redirect must name
+// the provider: by its slug in `federation`, never by its display name, so
+// the error page shows the name the server holds.
+func expectFederationCallbackError(c *client, baseURL, slug string, wantCode string, named bool) error {
 	loginPath := fmt.Sprintf("/api/prohibitorum/auth/federation/%s/login?return_to=/me", slug)
 	authorizeURL, err := c.getRedirect(loginPath)
 	if err != nil {
@@ -8945,8 +8946,11 @@ func expectFederationCallbackError(c *client, baseURL, slug string, wantCode, wa
 	if err != nil {
 		return fmt.Errorf("/callback Location %q: %w", loc, err)
 	}
-	if got, named := target.Query()["federationName"]; wantName == "" && named || wantName != "" && (len(got) != 1 || got[0] != wantName) {
-		return fmt.Errorf("/callback Location: want federationName %q, got %q", wantName, loc)
+	if target.Query().Has("federationName") {
+		return fmt.Errorf("/callback Location carries a provider display name: %q", loc)
+	}
+	if got, has := target.Query()["federation"]; named && (len(got) != 1 || got[0] != slug) || !named && has {
+		return fmt.Errorf("/callback Location: want federation %q (named=%t), got %q", slug, named, loc)
 	}
 	return nil
 }

@@ -38,6 +38,12 @@ record() {
   for _ in 1 2 3 4 5; do
     current=$(todou_call --json metadata get "$card" --namespace gate-stats |
       jq -r --arg k "$key" '.entries[] | select(.key == $k) | .value') || return 1
+    # The count comes from the tracker; only a plain number reaches the
+    # arithmetic, which would otherwise evaluate it as an expression.
+    case $current in
+      '') ;;
+      *[!0-9]*) return 1 ;;
+    esac
     if [ -z "$current" ]; then
       todou_call metadata set "$card" --namespace gate-stats --if-absent "$key" "$key=1" && return 0
     else

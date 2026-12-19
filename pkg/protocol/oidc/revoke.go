@@ -23,6 +23,9 @@ import (
 // revocation is audited.
 func (p *Provider) HandleRevoke(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if !parseClientForm(w, r) {
+		return
+	}
 
 	client, err := authenticateClient(ctx, p.queries, r)
 	if errors.Is(err, password.ErrBusy) {

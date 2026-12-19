@@ -1480,6 +1480,31 @@ func TestFederationCallback_UpstreamError(t *testing.T) {
 	}
 }
 
+// Anyone can request the callback with error= set: the row keeps the
+// provider's code, bounded, and never the free-text description.
+func TestFederationCallback_UpstreamErrorKeepsDescriptionOutOfAudit(t *testing.T) {
+	h := newFederationTestServer(t)
+	q := url.Values{}
+	q.Set("error", strings.Repeat("e", 8192))
+	q.Set("error_description", strings.Repeat("call +1-555-0100 ", 4096))
+	h.hitCallback(t, "mockop", q)
+
+	if len(h.q.events) == 0 {
+		t.Fatal("no audit event recorded")
+	}
+	ev := h.q.events[len(h.q.events)-1]
+	var detail map[string]any
+	if err := json.Unmarshal(ev.Detail, &detail); err != nil {
+		t.Fatalf("decode audit detail: %v", err)
+	}
+	if _, ok := detail["upstream_description"]; ok {
+		t.Errorf("audit detail kept the upstream description")
+	}
+	if code, _ := detail["upstream_code"].(string); len(code) > 1024 {
+		t.Errorf("audit upstream_code is %d bytes", len(code))
+	}
+}
+
 func TestFederationCallback_InvalidAuthorizationCodeIsStateInvalid(t *testing.T) {
 	h := newFederationTestServer(t)
 	loc, resp := h.driveLogin(t, "mockop", "/me")

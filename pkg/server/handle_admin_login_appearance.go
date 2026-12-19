@@ -12,7 +12,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -231,7 +230,7 @@ func (s *Server) handleGetWallpaperPreviewHTTP(w http.ResponseWriter, r *http.Re
 // POST /api/prohibitorum/admin/settings/login-images  (raw image body, up to 5 MiB)
 // The image is validated but stored and served byte-for-byte.
 func (s *Server) handlePostLoginImageHTTP(w http.ResponseWriter, r *http.Request) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxIconRead))
+	raw, err := readUploadedImage(w, r)
 	if err != nil {
 		writeAuthErr(w, authn.ErrBadRequest())
 		return

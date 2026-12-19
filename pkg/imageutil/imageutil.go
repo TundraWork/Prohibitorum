@@ -31,9 +31,14 @@ const (
 	// upstream IdP). These render at ≤64px, so 128² is ample and keeps the
 	// lossless-WebP marks small.
 	IconSize = 128
-	// MaxInputBytes / MaxInputDim bound the decode work before any allocation.
-	MaxInputBytes = 5 << 20
-	MaxInputDim   = 10000
+	// MaxInputBytes, MaxInputDim and MaxInputPixels bound the decode work.
+	// The dimensions are read from the header before any pixel is decoded,
+	// because the decoders allocate the whole declared canvas up front.
+	// 25 megapixels holds a 24 MP phone photo; the worst case it admits, a
+	// 16-bit RGBA PNG, decodes into 200 MB.
+	MaxInputBytes  = 5 << 20
+	MaxInputDim    = 10000
+	MaxInputPixels = 25_000_000
 	// webpQuality 90 is a deliberate step above the old 85: icons are flat-colour
 	// marks where edge fidelity matters, and photos benefit too. Method 6 is the
 	// slowest/best encode (these run once, at upload). Exact preserves RGB in
@@ -63,12 +68,15 @@ func DecodeCropScale(raw []byte, size int) (*image.NRGBA, error) {
 	if len(raw) > MaxInputBytes {
 		return nil, ErrTooLarge
 	}
+	if _, err := decodeConfig(raw); err != nil {
+		return nil, err
+	}
 	src, _, derr := image.Decode(bytes.NewReader(raw))
 	if derr != nil {
 		return nil, ErrInvalidImage
 	}
 	b := src.Bounds()
-	if b.Dx() <= 0 || b.Dy() <= 0 || b.Dx() > MaxInputDim || b.Dy() > MaxInputDim {
+	if !withinLimits(b.Dx(), b.Dy()) {
 		return nil, ErrInvalidImage
 	}
 	square := cropSquare(src)
@@ -122,20 +130,31 @@ func ValidateRaw(raw []byte) (etag string, err error) {
 	if len(raw) > MaxInputBytes {
 		return "", ErrTooLarge
 	}
-	cfg, format, derr := image.DecodeConfig(bytes.NewReader(raw))
-	if derr != nil {
-		return "", ErrInvalidImage
+	format, err := decodeConfig(raw)
+	if err != nil {
+		return "", err
 	}
 	switch format {
 	case "png", "jpeg", "webp":
 	default:
 		return "", ErrInvalidImage
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxInputDim || cfg.Height > MaxInputDim {
-		return "", ErrInvalidImage
-	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// decodeConfig reads raw's header and checks the declared size against the
+// limits, so nothing is decoded for an image that would not be accepted.
+func decodeConfig(raw []byte) (format string, err error) {
+	cfg, format, derr := image.DecodeConfig(bytes.NewReader(raw))
+	if derr != nil || !withinLimits(cfg.Width, cfg.Height) {
+		return "", ErrInvalidImage
+	}
+	return format, nil
+}
+
+func withinLimits(w, h int) bool {
+	return w > 0 && h > 0 && w <= MaxInputDim && h <= MaxInputDim && w*h <= MaxInputPixels
 }
 
 // cropSquare center-crops src to its largest centred square.

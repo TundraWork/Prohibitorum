@@ -12,7 +12,6 @@ package server
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 
@@ -26,14 +25,10 @@ import (
 	"prohibitorum/pkg/db"
 )
 
-// maxEntityIconRead is one byte past the 5 MiB limit so we can detect oversized
-// payloads before handing off to ProcessIcon (which re-checks internally).
-const maxEntityIconRead = 5<<20 + 1
-
 // putEntityIcon is the shared upload helper: reads the raw body, processes it through branding.ProcessIcon, and persists the result
 // as (owner_kind, owner_id) in entity_icon.
 func (s *Server) putEntityIcon(w http.ResponseWriter, r *http.Request, kind, id string, factor audit.Factor) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxEntityIconRead))
+	raw, err := readUploadedImage(w, r)
 	if err != nil {
 		writeAuthErr(w, authn.ErrBadRequest())
 		return

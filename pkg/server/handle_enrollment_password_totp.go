@@ -90,7 +90,7 @@ func (s *Server) handleEnrollmentPasswordTOTPVerifyHTTP(w http.ResponseWriter, r
 		if e.ExpectedUpstreamIdpSlug.Valid && e.ExpectedUpstreamIdpSlug.String != "" &&
 			!(e.FederatedUpstreamIdpID.Valid && e.FederatedUpstreamIdpSlug.Valid && e.FederatedUpstreamIdpSlug.String == e.ExpectedUpstreamIdpSlug.String) {
 			audit.RecordOrLog(r.Context(), s.Audit, audit.Record{Factor: audit.FactorEnrollment, Event: audit.EventFail, Detail: map[string]any{"reason": "federation_required"}})
-			writeAuthErr(w, authn.WithFederationName(authn.ErrEnrollmentFederationRequired(), s.enabledFederationName(r.Context(), e.ExpectedUpstreamIdpSlug.String)))
+			writeAuthErr(w, authn.WithFederation(authn.ErrEnrollmentFederationRequired(), e.ExpectedUpstreamIdpSlug.String, s.enabledFederationName(r.Context(), e.ExpectedUpstreamIdpSlug.String)))
 			return
 		}
 		role := "user"
@@ -166,7 +166,7 @@ func (s *Server) handleEnrollmentPasswordTOTPVerifyHTTP(w http.ResponseWriter, r
 				Event:  audit.EventFail,
 				Detail: map[string]any{"reason": "federation_required"},
 			})
-			writeAuthErr(w, authn.WithFederationName(authn.ErrEnrollmentFederationRequired(), s.enabledFederationName(r.Context(), consumed.ExpectedUpstreamIdpSlug.String)))
+			writeAuthErr(w, authn.WithFederation(authn.ErrEnrollmentFederationRequired(), consumed.ExpectedUpstreamIdpSlug.String, s.enabledFederationName(r.Context(), consumed.ExpectedUpstreamIdpSlug.String)))
 			return
 		}
 		if proposal.Username == "" {

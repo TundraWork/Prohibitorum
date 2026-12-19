@@ -190,7 +190,7 @@ func (p *Provider) HandleRequireIdentity(w http.ResponseWriter, r *http.Request)
 				"client_id": client.ClientID,
 			},
 		})
-		p.appAccessDenied(w, r, redirectURI, client.DisplayName, "", entry, false, accountID)
+		p.appAccessDenied(w, r, redirectURI, "", entry, false, accountID)
 		return
 	}
 

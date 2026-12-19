@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"sync"
+	"time"
 
 	"prohibitorum/pkg/imageutil"
 )
@@ -98,8 +99,8 @@ var (
 )
 
 // Resolver resolves the effective instance name and icon with DB → config →
-// built-in precedence. The DB row is cached after the first load; call
-// Invalidate() after any admin mutation.
+// built-in precedence. The DB row is cached after the first successful load;
+// call Invalidate() after any admin mutation.
 type Resolver struct {
 	cfgName     string
 	cfgIcon     []byte // processed config-file icon (nil if none)
@@ -108,7 +109,12 @@ type Resolver struct {
 
 	mu    sync.RWMutex
 	cache *Settings // nil = not loaded
+	gen   uint64    // bumped by Invalidate; a load caches only if unchanged
 }
+
+// settingsReadTimeout bounds the settings read, which runs apart from the
+// request's own cancellation.
+const settingsReadTimeout = 5 * time.Second
 
 // NewWithStore builds a resolver with no config-file icon (tests + simple wiring).
 func NewWithStore(cfgName string, st Store) *Resolver {
@@ -135,17 +141,27 @@ func New(cfgName, cfgIconPath string, st Store) (*Resolver, error) {
 
 func (r *Resolver) load(ctx context.Context) Settings {
 	r.mu.RLock()
-	c := r.cache
+	c, gen := r.cache, r.gen
 	r.mu.RUnlock()
 	if c != nil {
 		return *c
 	}
-	s, err := r.st.Get(ctx)
+	// The row gates every non-admin sign-in through maintenance mode, so a
+	// request that goes away must not decide what the next one sees: the read
+	// runs apart from the request's cancellation. A failed read is not cached;
+	// this request sees no overrides and the next one reads again.
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settingsReadTimeout)
+	defer cancel()
+	s, err := r.st.Get(readCtx)
 	if err != nil {
-		s = Settings{} // read error → behave as "no override" rather than fail the page
+		return Settings{}
 	}
+	// A read that began before an Invalidate may hold the old row; only a
+	// read from the current generation is cached.
 	r.mu.Lock()
-	r.cache = &s
+	if r.gen == gen {
+		r.cache = &s
+	}
 	r.mu.Unlock()
 	return s
 }
@@ -154,6 +170,7 @@ func (r *Resolver) load(ctx context.Context) Settings {
 func (r *Resolver) Invalidate() {
 	r.mu.Lock()
 	r.cache = nil
+	r.gen++
 	r.mu.Unlock()
 }
 

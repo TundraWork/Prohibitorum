@@ -28,6 +28,9 @@ func writeIntrospectionInactive(w http.ResponseWriter) {
 // different client returns `{"active":false}`.
 func (p *Provider) HandleIntrospect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if !parseClientForm(w, r) {
+		return
+	}
 
 	client, err := authenticateClient(ctx, p.queries, r)
 	if errors.Is(err, password.ErrBusy) {

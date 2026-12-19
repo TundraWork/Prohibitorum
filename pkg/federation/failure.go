@@ -88,8 +88,9 @@ var failurePolicies = map[FailureReason]failurePolicy{
 	FailureInviteNotFederated: {public: staticPublic(authn.ErrInviteRequired)},
 	FailureInviteSlugMismatch: {
 		public: func(detail map[string]any) error {
+			slug, _ := detail["federation"].(string)
 			name, _ := detail["federationName"].(string)
-			return authn.ErrFederationInviteProviderMismatch(name)
+			return authn.ErrFederationInviteProviderMismatch(slug, name)
 		},
 		detailKeys: keys("enrollment_expected_slug"),
 	},

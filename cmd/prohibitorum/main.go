@@ -24,6 +24,7 @@ import (
 	"prohibitorum/pkg/protocol/oidc"
 	"prohibitorum/pkg/protocol/saml"
 	"prohibitorum/pkg/server"
+	"prohibitorum/pkg/textclean"
 
 	"github.com/danielgtaylor/huma/v2/humacli"
 	"github.com/jackc/pgx/v5"
@@ -355,7 +356,7 @@ Authorization header or in the request body — both channels are accepted.`,
 			}
 			fmt.Printf("%-32s %-32s %-24s %s\n", "CLIENT_ID", "DISPLAY_NAME", "AUTH_METHOD", "DISABLED")
 			for _, c := range clients {
-				fmt.Printf("%-32s %-32s %-24s %t\n", c.ClientID, c.DisplayName, c.ClientAuthMethod, c.Disabled)
+				fmt.Printf("%-32s %-32s %-24s %t\n", cell(c.ClientID), cell(c.DisplayName), cell(c.ClientAuthMethod), c.Disabled)
 			}
 		},
 	}
@@ -694,7 +695,7 @@ signed AuthnRequests. Explicit flags (--entity-id, --display-name,
 				if sp.CreatedAt.Valid {
 					created = sp.CreatedAt.Time.Format(time.RFC3339)
 				}
-				fmt.Printf("%-64s %-24s %-10s %-5d %s\n", sp.EntityID, sp.DisplayName, kind, len(acs), created)
+				fmt.Printf("%-64s %-24s %-10s %-5d %s\n", cell(sp.EntityID), cell(sp.DisplayName), cell(kind), len(acs), created)
 			}
 		},
 	}
@@ -1057,7 +1058,7 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 			}
 			fmt.Printf("%-24s %-24s %-10s %-16s %-10s %s\n", "SLUG", "DISPLAY_NAME", "PROTOCOL", "MODE", "DISABLED", "SECRET_STATUS")
 			for _, provider := range idps {
-				fmt.Printf("%-24s %-24s %-10s %-16s %-10t %s\n", provider.Slug, provider.DisplayName, provider.Protocol, provider.Mode, provider.Disabled, provider.SecretStatus)
+				fmt.Printf("%-24s %-24s %-10s %-16s %-10t %s\n", cell(provider.Slug), cell(provider.DisplayName), cell(provider.Protocol), cell(provider.Mode), provider.Disabled, cell(provider.SecretStatus))
 			}
 		},
 	}
@@ -1358,4 +1359,11 @@ func checkIdentityScopes(ctx context.Context, providers identityProviderLookup, 
 		}
 	}
 	return nil
+}
+
+// cell writes stored text into a table row for the operator's terminal.
+// Display names come from upstream providers and users, so control
+// characters are shown as escapes instead of reaching the terminal.
+func cell(s string) string {
+	return textclean.Terminal(s)
 }

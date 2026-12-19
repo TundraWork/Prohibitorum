@@ -1,6 +1,10 @@
 package audit
 
-import "context"
+import (
+	"context"
+
+	"prohibitorum/pkg/textclean"
+)
 
 type ctxKey int
 
@@ -17,7 +21,7 @@ func WithRequestMeta(ctx context.Context, ip, ua string) context.Context {
 	if ip != "" {
 		ctx = context.WithValue(ctx, ipCtxKey, ip)
 	}
-	if ua != "" {
+	if ua = textclean.UserAgent(ua); ua != "" {
 		ctx = context.WithValue(ctx, uaCtxKey, ua)
 	}
 	return ctx

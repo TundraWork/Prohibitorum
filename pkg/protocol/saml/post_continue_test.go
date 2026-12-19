@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -246,5 +247,26 @@ func TestLoginContextNamesKeptPostRequest(t *testing.T) {
 	h.idp.HandleSSO(rec, continueAt(rt, liveSession(testAccount())))
 	if !samlResponseRe.MatchString(rec.Body.String()) {
 		t.Fatalf("after LoginContext the request no longer issues; status %d", rec.Code)
+	}
+}
+
+// The number of kept forms is bounded across every client: past maxKeptForms
+// new forms in one window, a POST that needs a sign-in lands on the
+// rate-limited page instead of being kept.
+func TestSSOPostKeptFormsAreCounted(t *testing.T) {
+	h := newSSOHarness(t, ssoSP())
+	for n := range maxKeptForms {
+		req := httptest.NewRequest(http.MethodPost, testSSOURL, strings.NewReader(url.Values{
+			"SAMLRequest": {fmt.Sprintf("request-%d", n)},
+		}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if _, err := h.idp.keepPostRequest(context.Background(), withParsedForm(t, req)); err != nil {
+			t.Fatalf("form %d: %v", n, err)
+		}
+	}
+	rec := httptest.NewRecorder()
+	h.idp.HandleSSO(rec, h.signedPost(t, "_post-over-limit", nil))
+	if loc := rec.Header().Get("Location"); rec.Code != http.StatusFound || !strings.HasPrefix(loc, "/error?error=rate_limited") {
+		t.Fatalf("status %d Location %q, want the rate-limited error page", rec.Code, loc)
 	}
 }

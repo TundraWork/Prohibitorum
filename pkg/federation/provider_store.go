@@ -144,6 +144,7 @@ func (s *ProviderStore) InviteProvider(ctx context.Context, token, selectedSlug 
 		// passed its validity and intent gates. A failed lookup must not mask
 		// the already established mismatch.
 		if selected, err := s.BySlug(ctx, selectedSlug); err == nil {
+			detail["federation"] = selected.Slug
 			detail["federationName"] = selected.DisplayName
 		}
 		return Provider{}, NewFailure(FailureInviteSlugMismatch, detail)

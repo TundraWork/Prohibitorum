@@ -25,7 +25,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -119,10 +118,6 @@ func (s *Server) handleGetMyAvatar(ctx context.Context, _ *struct{}) (*myAvatarO
 	return &myAvatarOut{Body: view}, nil
 }
 
-// maxAvatarRead is slightly above avatar.maxInputBytes (5 MiB) so Process can
-// distinguish "exactly at limit" from "over limit" without us truncating early.
-const maxAvatarRead = 5<<20 + 1
-
 // writeAvatarErr writes a 400 JSON error envelope with the given code, matching
 // the project-wide {code, message, details} shape used by writeAuthErr.
 func writeAvatarErr(w http.ResponseWriter, code, msg string) {
@@ -145,7 +140,7 @@ func (s *Server) handlePutAvatarHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Read the raw body (capped so we can report avatar_too_large cleanly).
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxAvatarRead))
+	raw, err := readUploadedImage(w, r)
 	if err != nil {
 		writeAuthErr(w, authn.ErrBadRequest())
 		return

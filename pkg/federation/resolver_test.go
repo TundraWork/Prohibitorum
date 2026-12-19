@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	acctpkg "prohibitorum/pkg/account"
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/authn"
 	"prohibitorum/pkg/db"
@@ -2486,4 +2487,61 @@ func TestResolverLinkConfirmationFailureRemainsSuccessful(t *testing.T) {
 	if record == nil || record.AccountID == nil || *record.AccountID != 9 {
 		t.Fatalf("link audit = %+v", a.snapshot())
 	}
+}
+
+// An upstream display name is held to the local rule before it is stored:
+// control characters are dropped and the name is cut to 128 bytes, on sign-in
+// sync and on a new account alike. A name with nothing printable left falls
+// back as an empty claim does.
+func TestResolve_UpstreamDisplayNameIsCleaned(t *testing.T) {
+	evil := "Alice Admin\u0007\x1b[2K" + strings.Repeat("A", 300)
+
+	t.Run("sync", func(t *testing.T) {
+		q := newFakeModesQueries()
+		q.identityErr = nil
+		q.identityResult = db.AccountIdentity{
+			ID: 300, AccountID: 50, UpstreamIdpID: 42,
+			UpstreamIss: "https://issuer.example/", UpstreamSub: "sub-1",
+			ConfirmedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		}
+		q.accountByIDResults[50] = db.Account{ID: 50, Username: "mallory", DisplayName: "Renamed"}
+		tok := goodTokens()
+		tok.DisplayName = evil
+		if _, err := federationoidc.Resolve(context.Background(), q, &recordingAudit{}, newIDP(federationoidc.ModeAutoProvision), tok, nil); err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if len(q.displayNameCalls) != 1 {
+			t.Fatalf("want 1 UpdateAccountDisplayName call, got %d", len(q.displayNameCalls))
+		}
+		if got := q.displayNameCalls[0].DisplayName; acctpkg.ValidateDisplayName(got) != nil || !strings.HasPrefix(got, "Alice Admin[2K") {
+			t.Fatalf("stored display name %q fails the local rule", got)
+		}
+		if tok.DisplayName != evil {
+			t.Fatal("Resolve changed the caller's identity")
+		}
+	})
+
+	t.Run("new account", func(t *testing.T) {
+		q := newFakeModesQueries()
+		tok := goodTokens()
+		tok.DisplayName = evil
+		if _, err := federationoidc.Resolve(context.Background(), q, &recordingAudit{}, newIDP(federationoidc.ModeAutoProvision), tok, nil); err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if got := q.insertedAccount.DisplayName; acctpkg.ValidateDisplayName(got) != nil {
+			t.Fatalf("new account display name %q fails the local rule", got)
+		}
+	})
+
+	t.Run("nothing printable", func(t *testing.T) {
+		q := newFakeModesQueries()
+		tok := goodTokens()
+		tok.DisplayName = "\x07\x1b\u0085"
+		if _, err := federationoidc.Resolve(context.Background(), q, &recordingAudit{}, newIDP(federationoidc.ModeAutoProvision), tok, nil); err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if got := q.insertedAccount.DisplayName; got != "alice" {
+			t.Fatalf("display name = %q, want the username fallback", got)
+		}
+	})
 }

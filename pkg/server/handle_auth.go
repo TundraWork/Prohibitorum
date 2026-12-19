@@ -270,15 +270,17 @@ func redirectAuthErrToError(w http.ResponseWriter, r *http.Request, err error) s
 // omit it.
 func redirectAuthErrToErrorReturn(w http.ResponseWriter, r *http.Request, err error, returnTo string) string {
 	code := "server_error"
-	federationName := ""
+	federation := ""
 	ae := authn.AsAuthError(err)
 	if ae != nil {
 		// Canonicalize keeps only the detail keys the code registers, so only
-		// codes that allow federationName can carry it into the query.
+		// codes that name a provider can carry it into the query. The link
+		// carries the provider's slug, never its name: the page looks the
+		// name up, so no one can put their own words on it through the link.
 		_, canonicalCode, details := weberr.Canonicalize(ae.Code, ae.Details)
 		code = canonicalCode
-		if name, ok := details["federationName"].(string); ok {
-			federationName = name
+		if slug, ok := details["federation"].(string); ok {
+			federation = slug
 		}
 	}
 	ref := weberr.NewRef()
@@ -303,7 +305,7 @@ func redirectAuthErrToErrorReturn(w http.ResponseWriter, r *http.Request, err er
 	} else {
 		entry.Debug("auth error redirect")
 	}
-	weberr.RedirectToErrorWithReturnAndDetail(w, r, code, ref, returnTo, "federationName", federationName)
+	weberr.RedirectToErrorWithReturnAndDetail(w, r, code, ref, returnTo, "federation", federation)
 	return ref
 }
 

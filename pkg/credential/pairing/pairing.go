@@ -33,6 +33,7 @@ import (
 
 	"prohibitorum/pkg/authn"
 	"prohibitorum/pkg/kv"
+	"prohibitorum/pkg/textclean"
 )
 
 // PairingTTL bounds how long a code is valid. Short by design: this is a
@@ -107,7 +108,7 @@ func (s *PairingStore) New(ctx context.Context, ua, ip string) (*Pairing, error)
 		ID:          id,
 		Code:        code,
 		Status:      PairingPending,
-		InitiatorUA: ua,
+		InitiatorUA: textclean.UserAgent(ua),
 		InitiatorIP: ip,
 		CreatedAt:   now,
 		ExpiresAt:   now.Add(PairingTTL),

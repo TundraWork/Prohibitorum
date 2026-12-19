@@ -34,13 +34,16 @@ import (
 	"regexp"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/sirupsen/logrus"
 
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/authn"
 	"prohibitorum/pkg/contract"
 	"prohibitorum/pkg/db"
 	"prohibitorum/pkg/federation"
+	"prohibitorum/pkg/logx"
 	sessstore "prohibitorum/pkg/session"
+	"prohibitorum/pkg/textclean"
 )
 
 // listFedQueries is the narrow query surface for handleListFederationProvidersHTTP.
@@ -116,6 +119,34 @@ func (s *Server) providerRelaysFragment(ctx context.Context, slug string) bool {
 	return s.federationService.ProviderRelaysFragment(ctx, slug)
 }
 
+// maxLoggedUpstreamDescription bounds the upstream error_description written
+// to the operator log.
+const maxLoggedUpstreamDescription = 256
+
+// recordUpstreamError records a provider's error redirect. Anyone can request
+// a callback URL with error= set, so the audit row carries only the reason,
+// the provider's error code and the ref; the free-text description goes to
+// the operator log, cleaned and cut (the PHB-3 rule: upstream text never
+// reaches the database). accountID is nil on the public sign-in callback.
+func (s *Server) recordUpstreamError(r *http.Request, accountID *int32, upstreamErr, upstreamDesc, ref string) {
+	logx.WithContext(r.Context()).WithFields(logrus.Fields{
+		"event":                "federation.upstream_error",
+		"ref":                  ref,
+		"upstream_code":        textclean.Line(upstreamErr, maxLoggedUpstreamDescription),
+		"upstream_description": textclean.Line(upstreamDesc, maxLoggedUpstreamDescription),
+	}).Info("federation")
+	audit.RecordOrLog(r.Context(), s.Audit, audit.Record{
+		AccountID: accountID,
+		Factor:    audit.FactorFederationOIDC,
+		Event:     audit.EventFail,
+		Detail: map[string]any{
+			"reason":        "upstream_error",
+			"upstream_code": upstreamErr,
+			"ref":           ref,
+		},
+	})
+}
+
 // handleFederationCallbackHTTP serves
 // GET /api/prohibitorum/auth/federation/{slug}/callback.
 func (s *Server) handleFederationCallbackHTTP(w http.ResponseWriter, r *http.Request) {
@@ -134,18 +165,9 @@ func (s *Server) handleFederationCallbackHTTP(w http.ResponseWriter, r *http.Req
 		// redirect to the SPA /error page.
 		// The /error redirect names the provider when it is enabled, and its
 		// ref goes on the audit row so the two correlate.
-		named := authn.WithFederationName(authn.ErrUpstreamError(upstreamErr, upstreamDesc), s.enabledFederationName(r.Context(), chi.URLParam(r, "slug")))
+		named := authn.WithFederation(authn.ErrUpstreamError(upstreamErr, upstreamDesc), chi.URLParam(r, "slug"), s.enabledFederationName(r.Context(), chi.URLParam(r, "slug")))
 		ref := redirectAuthErrToError(w, r, named)
-		audit.RecordOrLog(r.Context(), s.Audit, audit.Record{
-			Factor: audit.FactorFederationOIDC,
-			Event:  audit.EventFail,
-			Detail: map[string]any{
-				"reason":               "upstream_error",
-				"upstream_code":        upstreamErr,
-				"upstream_description": upstreamDesc,
-				"ref":                  ref,
-			},
-		})
+		s.recordUpstreamError(r, nil, upstreamErr, upstreamDesc, ref)
 		return
 	}
 

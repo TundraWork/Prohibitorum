@@ -41,7 +41,7 @@ func TestFederationFlowErrorDefinitions(t *testing.T) {
 				t.Fatalf("%s details = %#v", test.err.Code, test.err.Details)
 			}
 			for key := range definition.DetailKeys {
-				if key != "federationName" {
+				if key != "federation" && key != "federationName" {
 					t.Fatalf("public detail %q allowed for %s", key, test.err.Code)
 				}
 			}
@@ -60,8 +60,8 @@ func TestFederationFlowErrorDefinitions(t *testing.T) {
 		{ErrUpstreamRateLimited(0), http.StatusTooManyRequests, ""},
 		{ErrUpstreamTemporarilyUnavailable(), http.StatusServiceUnavailable, ""},
 		{ErrProviderNotReady(), http.StatusServiceUnavailable, ""},
-		{ErrFederationIdentityConflict(""), http.StatusConflict, ""},
-		{ErrFederationInviteProviderMismatch(""), http.StatusConflict, ""},
+		{ErrFederationIdentityConflict("", ""), http.StatusConflict, ""},
+		{ErrFederationInviteProviderMismatch("", ""), http.StatusConflict, ""},
 		{ErrEnrollmentFederationRequired(), http.StatusBadRequest, ""},
 	}
 	for _, test := range named {
@@ -69,12 +69,13 @@ func TestFederationFlowErrorDefinitions(t *testing.T) {
 		if !ok || definition.Status != test.status {
 			t.Fatalf("definition for %s = %#v", test.err.Code, definition)
 		}
-		if _, ok := definition.DetailKeys["federationName"]; !ok || len(test.err.Details) != 0 {
-			t.Fatalf("%s must allow federationName and omit empty details", test.err.Code)
+		_, slugOK := definition.DetailKeys["federation"]
+		if _, ok := definition.DetailKeys["federationName"]; !ok || !slugOK || len(test.err.Details) != 0 {
+			t.Fatalf("%s must allow federation and federationName and omit empty details", test.err.Code)
 		}
-		want := 1
+		want := 2
 		if test.extra != "" {
-			want = 2
+			want = 3
 			if _, ok := definition.DetailKeys[test.extra]; !ok {
 				t.Fatalf("%s must keep %s", test.err.Code, test.extra)
 			}
@@ -84,9 +85,12 @@ func TestFederationFlowErrorDefinitions(t *testing.T) {
 		}
 	}
 
-	for _, err := range []*AuthError{ErrFederationIdentityConflict("  Corporate & + 中文  "), ErrFederationInviteProviderMismatch("  Corporate & + 中文  ")} {
+	for _, err := range []*AuthError{ErrFederationIdentityConflict(" corporate ", "  Corporate & + 中文  "), ErrFederationInviteProviderMismatch(" corporate ", "  Corporate & + 中文  ")} {
 		if got := err.Details["federationName"]; got != "Corporate & + 中文" {
 			t.Fatalf("%s federationName = %#v", err.Code, got)
+		}
+		if got := err.Details["federation"]; got != "corporate" {
+			t.Fatalf("%s federation = %#v", err.Code, got)
 		}
 	}
 
@@ -142,7 +146,7 @@ func TestInvitationGroupsUnavailableError(t *testing.T) {
 	}
 }
 
-func TestWithFederationName(t *testing.T) {
+func TestWithFederation(t *testing.T) {
 	named := []*AuthError{
 		ErrInviteRequired(),
 		ErrLinkRequired(),
@@ -151,43 +155,43 @@ func TestWithFederationName(t *testing.T) {
 		ErrUpstreamRateLimited(5 * time.Second),
 		ErrUpstreamTemporarilyUnavailable(),
 		ErrProviderNotReady(),
-		ErrFederationIdentityConflict(""),
-		ErrFederationInviteProviderMismatch(""),
+		ErrFederationIdentityConflict("", ""),
+		ErrFederationInviteProviderMismatch("", ""),
 		ErrEnrollmentFederationRequired(),
 	}
 	for _, original := range named {
 		t.Run(original.Code, func(t *testing.T) {
 			before := len(original.Details)
-			got := AsAuthError(WithFederationName(original, "  Corporate & + 中文  "))
+			got := AsAuthError(WithFederation(original, " corporate ", "  Corporate & + 中文  "))
 			if got == nil || got == original {
 				t.Fatalf("want a named copy, got %#v", got)
 			}
 			if got.Code != original.Code || got.Status != original.Status || got.RetryAfter != original.RetryAfter {
 				t.Fatalf("copy changed the error: %#v", got)
 			}
-			if got.Details["federationName"] != "Corporate & + 中文" {
-				t.Fatalf("federationName = %#v", got.Details["federationName"])
+			if got.Details["federationName"] != "Corporate & + 中文" || got.Details["federation"] != "corporate" {
+				t.Fatalf("details = %#v", got.Details)
 			}
 			if len(original.Details) != before {
 				t.Fatalf("original details changed: %#v", original.Details)
 			}
 			_, _, details := weberr.Canonicalize(got.Code, got.Details)
-			if details["federationName"] != "Corporate & + 中文" {
+			if details["federationName"] != "Corporate & + 中文" || details["federation"] != "corporate" {
 				t.Fatalf("canonical details = %#v", details)
 			}
 		})
 	}
 
-	upstream := AsAuthError(WithFederationName(ErrUpstreamError("access_denied", ""), "Corporate"))
+	upstream := AsAuthError(WithFederation(ErrUpstreamError("access_denied", ""), "corporate", "Corporate"))
 	if upstream.Details["upstreamCode"] != "access_denied" || upstream.Details["federationName"] != "Corporate" {
 		t.Fatalf("upstream_error details = %#v", upstream.Details)
 	}
-	limited := AsAuthError(WithFederationName(ErrUpstreamRateLimited(5*time.Second), "Corporate"))
+	limited := AsAuthError(WithFederation(ErrUpstreamRateLimited(5*time.Second), "corporate", "Corporate"))
 	if limited.RetryAfter != 5*time.Second {
 		t.Fatalf("RetryAfter = %v", limited.RetryAfter)
 	}
 
-	alreadyNamed := ErrFederationIdentityConflict("Resolver Name")
+	alreadyNamed := ErrFederationIdentityConflict("resolver", "Resolver Name")
 	wrapped := fmt.Errorf("wrapped: %w", ErrInviteRequired())
 	plain := errors.New("plain")
 	unchanged := []struct {
@@ -206,7 +210,7 @@ func TestWithFederationName(t *testing.T) {
 	}
 	for _, test := range unchanged {
 		t.Run(test.name, func(t *testing.T) {
-			got := WithFederationName(test.err, test.with)
+			got := WithFederation(test.err, "corporate", test.with)
 			if got != test.err {
 				t.Fatalf("got %#v, want the original error", got)
 			}

@@ -57,8 +57,8 @@ func TestSSOInitAppAccessDenied(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse Location: %v", err)
 	}
-	if got := u.Query().Get("app"); got != "Acme Cloud" {
-		t.Fatalf("error page app= should be the SP display name, got %q", got)
+	if got := deniedApplication(t, h, u); got != "Acme Cloud" {
+		t.Fatalf("the denial's return_to names %q, want the SP display name", got)
 	}
 	// No assertion issued.
 	if rows := h.q.sessions(); len(rows) != 0 {

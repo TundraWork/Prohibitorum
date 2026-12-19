@@ -589,7 +589,7 @@ returns JSON. In order:
 | `id_token_hint` names an account signed in on the browser | that account is used for the rows below |
 | `id_token_hint` names an account not signed in on the browser | 302 `/require-identity/{ticket}`, a ticket marked as a mismatch; its "Use another account" opens the sign-in page with that account filled in and signs nobody out |
 | Several accounts, no `id_token_hint`, no valid `account_choice` | 302 `/choose-account?ticket=<nonce>` (see [Account chooser](#account-chooser)) |
-| No access to the application | 302 `/error?reason=app_access_denied&app=<name>&return_to=<this request>`, audited `access_denied` |
+| No access to the application | 302 `/error?reason=app_access_denied&return_to=<this request>` (the link carries no application name; the page shows its general title and offers to run `return_to` again), audited `access_denied` |
 | A confirmed link at any listed provider | 302 to `redirect_uri` as registered, with no parameters |
 | Otherwise | 302 `/require-identity/{ticket}` |
 

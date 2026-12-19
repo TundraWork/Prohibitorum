@@ -257,7 +257,9 @@ func (i *IdP) consentAccess(w http.ResponseWriter, r *http.Request, sess *authn.
 			IP: audit.ParseIPOrNil(i.auditIP(r)), UserAgent: r.UserAgent(),
 			Detail: map[string]any{"reason": samlAccessAuditReason(decision.Source), "sp": sp.EntityID},
 		})
-		http.Redirect(w, r, i.withAccountRef(r, i.baseURL()+"/error?reason=app_access_denied&app="+url.QueryEscape(sp.DisplayName), acctID), http.StatusFound)
+		// The consent ticket keeps no request address, so this page cannot
+		// name the application.
+		http.Redirect(w, r, i.accessDeniedURL(r, "", acctID), http.StatusFound)
 		return decision, false
 	}
 	return decision, true

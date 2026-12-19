@@ -1245,8 +1245,8 @@ func TestVerifiedInviteCompletionRollsBackConflictsProviderChangesAndBadStash(t 
 			// provider_not_ready says nothing about which provider changed.
 			wantDetails := 0
 			if test.wantCode == "federation_identity_conflict" {
-				wantDetails = 1
-				if public.Details["federationName"] != "VRChat" {
+				wantDetails = 2
+				if public.Details["federation"] != "vrchat-main" || public.Details["federationName"] != "VRChat" {
 					t.Fatalf("details = %#v, want the provider name", public.Details)
 				}
 			}
@@ -1477,7 +1477,7 @@ func TestEnrollmentBeginFederationBoundInviteNamesEnabledProvider(t *testing.T) 
 				}
 				return
 			}
-			if len(public.Details) != 1 || public.Details["federationName"] != test.wantName {
+			if len(public.Details) != 2 || public.Details["federation"] == "" || public.Details["federationName"] != test.wantName {
 				t.Fatalf("details = %#v, want federationName %q", public.Details, test.wantName)
 			}
 		})

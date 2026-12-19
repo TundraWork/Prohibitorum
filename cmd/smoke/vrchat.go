@@ -256,10 +256,10 @@ func (v *vrchatSmoke) expectError(resp *http.Response, body []byte, status int, 
 }
 
 // expectNamedError is expectError for a code that names the provider: its
-// only detail must be federationName set to the provider's display name.
+// details must be its slug (federation) and display name (federationName).
 func (v *vrchatSmoke) expectNamedError(resp *http.Response, body []byte, status int, code string) error {
 	got := decodeVRChatError(body)
-	if resp.StatusCode != status || got.Code != code || len(got.Details) != 1 || got.Details["federationName"] != vrchatName {
+	if resp.StatusCode != status || got.Code != code || len(got.Details) != 2 || got.Details["federation"] != vrchatSlug || got.Details["federationName"] != vrchatName {
 		return fmt.Errorf("error got status=%d body=%s; want %d %s naming %q", resp.StatusCode, body, status, code, vrchatName)
 	}
 	return nil

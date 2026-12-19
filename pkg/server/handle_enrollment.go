@@ -371,7 +371,7 @@ func (s *Server) handleEnrollmentBeginHTTP(w http.ResponseWriter, r *http.Reques
 				Event:  audit.EventFail,
 				Detail: map[string]any{"reason": "federation_required"},
 			})
-			writeAuthErr(w, authn.WithFederationName(authn.ErrEnrollmentFederationRequired(), s.enabledFederationName(r.Context(), e.ExpectedUpstreamIdpSlug.String)))
+			writeAuthErr(w, authn.WithFederation(authn.ErrEnrollmentFederationRequired(), e.ExpectedUpstreamIdpSlug.String, s.enabledFederationName(r.Context(), e.ExpectedUpstreamIdpSlug.String)))
 			return
 		}
 		role := "user"
@@ -568,7 +568,7 @@ func (s *Server) handleEnrollmentCompleteHTTP(w http.ResponseWriter, r *http.Req
 				Event:  audit.EventFail,
 				Detail: map[string]any{"reason": "federation_required"},
 			})
-			writeAuthErr(w, authn.WithFederationName(authn.ErrEnrollmentFederationRequired(), s.enabledFederationName(r.Context(), consumed.ExpectedUpstreamIdpSlug.String)))
+			writeAuthErr(w, authn.WithFederation(authn.ErrEnrollmentFederationRequired(), consumed.ExpectedUpstreamIdpSlug.String, s.enabledFederationName(r.Context(), consumed.ExpectedUpstreamIdpSlug.String)))
 			return
 		}
 		if stash.Invite == nil {

@@ -290,7 +290,7 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 			writeOIDCError(w, r, http.StatusForbidden, errCodeAccessDenied, "the account may not use this application")
 			return
 		}
-		p.appAccessDenied(w, r, redirectURI, client.DisplayName, state, r.URL.RequestURI(), wantNone, accountID)
+		p.appAccessDenied(w, r, redirectURI, state, r.URL.RequestURI(), wantNone, accountID)
 		return
 	}
 

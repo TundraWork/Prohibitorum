@@ -371,13 +371,13 @@ func decodeRedirectLogoutRequest(q redirectQuery, out *crewjam.LogoutRequest) (*
 		return nil, fmt.Errorf("%w: SAMLRequest is not valid base64", ErrMissingSAMLRequest)
 	}
 	fr := flate.NewReader(bytes.NewReader(deflated))
-	raw, err := io.ReadAll(io.LimitReader(fr, maxInflatedAuthnRequest+1))
+	raw, err := io.ReadAll(io.LimitReader(fr, maxSAMLMessage+1))
 	_ = fr.Close()
 	if err != nil {
 		return nil, fmt.Errorf("%w: SAMLRequest raw-DEFLATE stream does not decompress", ErrMissingSAMLRequest)
 	}
-	if len(raw) > maxInflatedAuthnRequest {
-		return nil, fmt.Errorf("%w: inflated %d bytes, cap is %d", ErrOversizeRequest, len(raw), maxInflatedAuthnRequest)
+	if len(raw) > maxSAMLMessage {
+		return nil, fmt.Errorf("%w: inflated %d bytes, cap is %d", ErrOversizeRequest, len(raw), maxSAMLMessage)
 	}
 	return parseLogoutRequestXML(raw, out)
 }
@@ -395,8 +395,8 @@ func decodePostLogoutRequest(r *http.Request, out *crewjam.LogoutRequest) (*etre
 	if err != nil {
 		return nil, fmt.Errorf("%w: SAMLRequest is not valid base64", ErrMissingSAMLRequest)
 	}
-	if len(raw) > maxInflatedAuthnRequest {
-		return nil, fmt.Errorf("%w: decoded %d bytes, cap is %d", ErrOversizeRequest, len(raw), maxInflatedAuthnRequest)
+	if len(raw) > maxSAMLMessage {
+		return nil, fmt.Errorf("%w: decoded %d bytes, cap is %d", ErrOversizeRequest, len(raw), maxSAMLMessage)
 	}
 	return parseLogoutRequestXML(raw, out)
 }

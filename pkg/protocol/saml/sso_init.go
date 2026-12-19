@@ -145,8 +145,7 @@ func (i *IdP) HandleIdPInitiated(w http.ResponseWriter, r *http.Request) {
 				"sp":     sp.EntityID,
 			},
 		})
-		u := i.withAccountRef(r, i.baseURL()+"/error?reason=app_access_denied&app="+url.QueryEscape(sp.DisplayName), account.ID)
-		http.Redirect(w, r, u, http.StatusFound)
+		http.Redirect(w, r, i.accessDeniedURL(r, r.URL.RequestURI(), account.ID), http.StatusFound)
 		return
 	}
 

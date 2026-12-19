@@ -261,7 +261,7 @@ func TestRequireIdentityAccessDeniedUsesTheDeniedPage(t *testing.T) {
 	if got := u.Query().Get("return_to"); got != testIssuer+"/api/prohibitorum/require-identity?"+req.Encode() {
 		t.Fatalf("denial return_to = %q, want the entry address", got)
 	}
-	if loc != testIssuer+"/error?reason=app_access_denied&app="+url.QueryEscape("Team wiki")+"&return_to="+url.QueryEscape(testIssuer+"/api/prohibitorum/require-identity?"+req.Encode()) {
+	if loc != testIssuer+"/error?reason=app_access_denied&return_to="+url.QueryEscape(testIssuer+"/api/prohibitorum/require-identity?"+req.Encode()) {
 		t.Fatalf("Location = %q", loc)
 	}
 	if len(h.audit.records) != 1 || h.audit.records[0].Event != "access_denied" {

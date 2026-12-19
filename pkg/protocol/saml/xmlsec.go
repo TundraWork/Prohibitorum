@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/xml"
 	"errors"
+	"io"
 	"strings"
 
 	"github.com/beevik/etree"
@@ -21,6 +23,15 @@ var (
 	errBadSigAlg      = errors.New("saml: signature does not use RSA-SHA256/SHA-256")
 	errSigRefMismatch = errors.New("saml: signature reference does not cover the target element")
 	errNoSignature    = errors.New("saml: no enveloped signature present")
+	errXMLTooComplex  = errors.New("saml: XML nesting or element count exceeds the limit")
+)
+
+// maxXMLDepth and maxXMLElements bound the shape of a document before a DOM
+// is built for it. SAML messages and single-SP metadata nest under ten levels
+// and hold at most a few hundred elements.
+const (
+	maxXMLDepth    = 32
+	maxXMLElements = 5000
 )
 
 // Algorithm URIs we positively require on every verified signature. These are
@@ -44,10 +55,14 @@ const samlIDAttr = "ID"
 // rejection. etree is a non-validating parser (it never expands external
 // entities), but we additionally scan the raw bytes for DOCTYPE/ENTITY
 // directives and reject them outright as defense-in-depth, then walk the tree
-// to reject documents that reuse an ID.
+// to reject documents that reuse an ID. The document's depth and element count
+// are checked first (checkXMLShape).
 func parseXMLSecure(raw []byte) (*etree.Document, error) {
 	if containsDoctypeOrEntity(raw) {
 		return nil, errXMLDTD
+	}
+	if err := checkXMLShape(raw); err != nil {
+		return nil, err
 	}
 
 	// XML permits space, tab, carriage return, and line feed after the
@@ -75,6 +90,34 @@ func parseXMLSecure(raw []byte) (*etree.Document, error) {
 	}
 
 	return doc, nil
+}
+
+// checkXMLShape streams raw's tokens once and refuses a document nested
+// deeper than maxXMLDepth or holding more than maxXMLElements elements. It
+// runs before the DOM is built, so the DOM and the recursive walks over it
+// stay bounded. Well-formedness is left to the strict parse that follows.
+func checkXMLShape(raw []byte) error {
+	d := xml.NewDecoder(bytes.NewReader(raw))
+	depth, elements := 0, 0
+	for {
+		tok, err := d.RawToken()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch tok.(type) {
+		case xml.StartElement:
+			depth++
+			elements++
+			if depth > maxXMLDepth || elements > maxXMLElements {
+				return errXMLTooComplex
+			}
+		case xml.EndElement:
+			depth--
+		}
+	}
 }
 
 // containsDoctypeOrEntity scans for XML DTD / entity declarations. We tokenize
