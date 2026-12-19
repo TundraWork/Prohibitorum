@@ -367,3 +367,29 @@ func TestResolveConfigRejectsDiscoveredIssuerMismatch(t *testing.T) {
 		t.Fatal("accepted mismatched discovery issuer")
 	}
 }
+
+// TestConfigPrivateNetworkKeepsPlaintextPrivate covers PHB-275 at save time:
+// allowPrivateNetwork admits an http endpoint only on a private address, so a
+// public IP literal over http is refused (a public host name is refused when
+// it is dialed).
+func TestConfigPrivateNetworkKeepsPlaintextPrivate(t *testing.T) {
+	for _, test := range []struct {
+		issuer string
+		ok     bool
+	}{
+		{"http://10.0.0.5/realms/corp", true},
+		{"http://127.0.0.1:8080", true},
+		{"http://[fd00::5]/", true},
+		{"http://idp.corp.internal/", true},
+		{"https://203.0.114.7/", true},
+		{"http://8.8.8.8/", false},
+		{"http://[2606:4700::1111]/", false},
+	} {
+		c := testConfig(t)
+		c.AllowPrivateNetwork = true
+		c.IssuerURL = test.issuer
+		if err := validateConfig(c); (err == nil) != test.ok {
+			t.Errorf("issuer %s: err = %v, want ok=%v", test.issuer, err, test.ok)
+		}
+	}
+}

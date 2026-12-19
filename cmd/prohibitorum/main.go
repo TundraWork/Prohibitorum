@@ -1105,7 +1105,7 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 	createUpstreamCmd.Flags().StringVar(&uEmailClaim, "email-claim", "", "Claim to map to email (default email).")
 	createUpstreamCmd.Flags().StringVar(&uPictureClaim, "picture-claim", "", "Claim to map to avatar picture URL (default picture).")
 	createUpstreamCmd.Flags().BoolVar(&uRequireVerEml, "require-verified-email", true, "Require email_verified=true from the upstream (OIDC only).")
-	createUpstreamCmd.Flags().BoolVar(&uAllowPrivate, "allow-private-network", false, "Allow private-network OIDC endpoints.")
+	createUpstreamCmd.Flags().BoolVar(&uAllowPrivate, "allow-private-network", false, "Allow private-network OIDC endpoints (RFC1918, ULA, loopback); plain http only to those addresses.")
 	createUpstreamCmd.Flags().BoolVar(&uAuthAvatarFetch, "authenticate-avatar-fetch", false, "Send the access token as a Bearer header when fetching the avatar picture, to whatever URL the upstream returns.")
 	upstreamCmd.AddCommand(createUpstreamCmd)
 
@@ -1192,7 +1192,7 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 	updateUpstreamCmd.Flags().StringVar(&up.PictureClaim, "picture-claim", "", "Claim to map to avatar picture URL.")
 	updateUpstreamCmd.Flags().BoolVar(&up.AuthenticateAvatarFetch, "authenticate-avatar-fetch", false, "Send the access token as a Bearer header when fetching the avatar picture, to whatever URL the upstream returns.")
 	updateUpstreamCmd.Flags().BoolVar(&up.RequireVerifiedEmail, "require-verified-email", true, "Require email_verified=true from the upstream.")
-	updateUpstreamCmd.Flags().BoolVar(&up.AllowPrivateNetwork, "allow-private-network", false, "Allow private-network OIDC endpoints.")
+	updateUpstreamCmd.Flags().BoolVar(&up.AllowPrivateNetwork, "allow-private-network", false, "Allow private-network OIDC endpoints (RFC1918, ULA, loopback); plain http only to those addresses.")
 	upstreamCmd.AddCommand(updateUpstreamCmd)
 
 	// rotate-secret (re-seal a new secret under the current DEK)

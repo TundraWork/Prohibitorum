@@ -165,6 +165,9 @@ func validateEndpoint(raw string, private bool) error {
 	if !private {
 		return federationcore.ValidateOutboundURL(raw)
 	}
+	if u.Scheme == "http" {
+		return federationcore.ValidatePrivatePlaintextHost(u.Hostname())
+	}
 	return nil
 }
 
