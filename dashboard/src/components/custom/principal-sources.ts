@@ -31,8 +31,7 @@ const username = {
   label: msg({ id: "principal-source.username", message: "Username" }),
   description: msg({
     id: "principal-source.username.hint",
-    message:
-      "Human-readable. Freed for a later account when its account is deleted.",
+    message: "Human-readable. Can be reused after the account is deleted.",
   }),
 } as const;
 

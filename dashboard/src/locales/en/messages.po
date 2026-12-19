@@ -326,11 +326,6 @@ msgid "admin.oidc-apps.new.kind.public.description"
 msgstr "A browser or mobile app that cannot keep a secret. It has no client secret and uses PKCE for every request."
 
 #. js-lingui-explicit-id
-#: src/components/custom/UsernameIdentifierNotice.tsx
-msgid "principal-source.username.warning.title"
-msgstr "A deleted account's username can be registered again"
-
-#. js-lingui-explicit-id
 #: src/api/errors.ts
 msgid "error.invalid_manager_role"
 msgstr "A disabled account cannot be assigned as a manager."
@@ -934,6 +929,11 @@ msgstr "Admins cannot be disabled. Change the role to User first."
 #: src/pages/Login.tsx
 msgid "login.reset.warning"
 msgstr "After a successful reset, your old authenticator and all old recovery codes will stop working."
+
+#. js-lingui-explicit-id
+#: src/components/custom/UsernameIdentifierNotice.tsx
+msgid "principal-source.username.warning.body"
+msgstr "After an account is deleted, its username can be registered by a new account, which this application will treat as the original user. Use the account ID instead."
 
 #. js-lingui-explicit-id
 #: src/pages/devices/PairDeviceDialog.tsx
@@ -3225,11 +3225,6 @@ msgid "admin.group.danger.delete-note"
 msgstr "Deletes the group and its membership settings. This cannot be undone."
 
 #. js-lingui-explicit-id
-#: src/components/custom/UsernameIdentifierNotice.tsx
-msgid "principal-source.username.warning.body"
-msgstr "Deleting an account frees its username for a later account. The application then treats that account as the earlier user, with the earlier user's data and permissions. The account ID never changes and does not have this problem."
-
-#. js-lingui-explicit-id
 #: src/pages/public/Consent.tsx
 msgid "consent.deny"
 msgstr "Deny"
@@ -4522,7 +4517,7 @@ msgstr "Hue"
 #. js-lingui-explicit-id
 #: src/components/custom/principal-sources.ts
 msgid "principal-source.username.hint"
-msgstr "Human-readable. Freed for a later account when its account is deleted."
+msgstr "Human-readable. Can be reused after the account is deleted."
 
 #. js-lingui-explicit-id
 #: src/pages/admin/settings/GeneralPanel.tsx
@@ -5953,6 +5948,11 @@ msgid "admin.user.identities.empty"
 msgstr "No linked identities"
 
 #. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.empty"
+msgstr "No locked sign-in methods"
+
+#. js-lingui-explicit-id
 #: src/components/custom/AppManagersSection.tsx
 msgid "app.managers.empty"
 msgstr "No managers assigned yet"
@@ -6021,11 +6021,6 @@ msgstr "No response was received from the server."
 #: src/pages/admin/saml-applications/AdminSamlApplications.tsx
 msgid "admin.saml-apps.empty"
 msgstr "No SAML applications yet"
-
-#. js-lingui-explicit-id
-#: src/pages/admin/users/AccountSignInLocksSection.tsx
-msgid "admin.user.sign-in-locks.empty"
-msgstr "No sign-in method is locked"
 
 #. js-lingui-explicit-id
 #: src/pages/devices/DeviceSessionList.tsx
@@ -6249,19 +6244,9 @@ msgid "settings.mail.enabled"
 msgstr "On"
 
 #. js-lingui-explicit-id
-#: src/pages/admin/users/AccountSignInLocksSection.tsx
-msgid "admin.user.sign-in-locks.known-browser"
-msgstr "On a browser this account signed in on before"
-
-#. js-lingui-explicit-id
 #: src/pages/public/Pair.tsx
 msgid "pair.description"
 msgstr "On a device that's already signed in to {instance}, open <0>Devices</0> and enter the code below."
-
-#. js-lingui-explicit-id
-#: src/pages/admin/users/AccountSignInLocksSection.tsx
-msgid "admin.user.sign-in-locks.other-browsers"
-msgstr "On browsers this account has not signed in on"
 
 #. js-lingui-explicit-id
 #: src/components/custom/OutlineRail.tsx
@@ -6499,6 +6484,11 @@ msgstr "Order of checks"
 #: src/components/custom/AccountMenuItems.tsx
 msgid "account_menu.others"
 msgstr "Other accounts"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.other-browsers"
+msgstr "Other browsers"
 
 #. js-lingui-explicit-id
 #: src/pages/profile/AvatarPanel.tsx
@@ -6816,6 +6806,11 @@ msgstr "Preview size"
 #: src/pages/admin/settings/sign-in-page/SignInPageEditor.tsx
 msgid "settings.sign-in.preview.theme"
 msgstr "Preview theme"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.known-browser"
+msgstr "Previously used browser"
 
 #. js-lingui-explicit-id
 #: src/pages/profile/EmailsPanel.tsx
@@ -8740,7 +8735,7 @@ msgstr "Sign-in locks"
 #. js-lingui-explicit-id
 #: src/pages/admin/users/AccountSignInLocksSection.tsx
 msgid "admin.user.sign-in-locks.description"
-msgstr "Sign-in methods paused after repeated failed attempts. Each lock ends on its own at the time shown."
+msgstr "Sign-in methods locked after repeated failed attempts. Locks expire automatically."
 
 #. js-lingui-explicit-id
 #: src/components/custom/ObjectHeader.tsx
@@ -11312,6 +11307,11 @@ msgstr "Username for your new account"
 #: src/pages/admin/users/AdminUsers.tsx
 msgid "admin.users.search.placeholder"
 msgstr "Username or display name"
+
+#. js-lingui-explicit-id
+#: src/components/custom/UsernameIdentifierNotice.tsx
+msgid "principal-source.username.warning.title"
+msgstr "Usernames can be reused"
 
 #. js-lingui-explicit-id
 #: src/api/errors.ts

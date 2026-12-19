@@ -326,11 +326,6 @@ msgid "admin.oidc-apps.new.kind.public.description"
 msgstr "在浏览器或移动设备上运行、无法安全保存密钥的应用。没有客户端密钥，每次请求通过 PKCE 验证。"
 
 #. js-lingui-explicit-id
-#: src/components/custom/UsernameIdentifierNotice.tsx
-msgid "principal-source.username.warning.title"
-msgstr "已删除账号的用户名可以被重新注册"
-
-#. js-lingui-explicit-id
 #: src/api/errors.ts
 msgid "error.invalid_manager_role"
 msgstr "已停用的账号不能被指派为应用管理员。"
@@ -934,6 +929,11 @@ msgstr "管理员无法停用，请先将其角色改为用户。"
 #: src/pages/Login.tsx
 msgid "login.reset.warning"
 msgstr "重设成功后，旧身份验证器和所有旧恢复码都会失效。"
+
+#. js-lingui-explicit-id
+#: src/components/custom/UsernameIdentifierNotice.tsx
+msgid "principal-source.username.warning.body"
+msgstr "账号删除后，其用户名可被新账号注册，应用会将新账号识别为原用户。建议改用账号 ID。"
 
 #. js-lingui-explicit-id
 #: src/pages/devices/PairDeviceDialog.tsx
@@ -3225,11 +3225,6 @@ msgid "admin.group.danger.delete-note"
 msgstr "删除此用户组及其成员设置。此操作无法撤销。"
 
 #. js-lingui-explicit-id
-#: src/components/custom/UsernameIdentifierNotice.tsx
-msgid "principal-source.username.warning.body"
-msgstr "账号删除后，它的用户名可以被之后的账号注册。应用会把这个新账号当作原来的用户，交给它原用户的数据和权限。账号 ID 不会改变，没有这个问题。"
-
-#. js-lingui-explicit-id
 #: src/pages/public/Consent.tsx
 msgid "consent.deny"
 msgstr "拒绝"
@@ -4522,7 +4517,7 @@ msgstr "色相"
 #. js-lingui-explicit-id
 #: src/components/custom/principal-sources.ts
 msgid "principal-source.username.hint"
-msgstr "易于识别。账号删除后，用户名可被之后的账号使用。"
+msgstr "易于识别。账号删除后可被重新注册。"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/settings/GeneralPanel.tsx
@@ -5953,6 +5948,11 @@ msgid "admin.user.identities.empty"
 msgstr "还没有绑定的身份"
 
 #. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.empty"
+msgstr "没有锁定的登录方式"
+
+#. js-lingui-explicit-id
 #: src/components/custom/AppManagersSection.tsx
 msgid "app.managers.empty"
 msgstr "还没有指派应用管理员"
@@ -6021,11 +6021,6 @@ msgstr "没有收到服务器的响应。"
 #: src/pages/admin/saml-applications/AdminSamlApplications.tsx
 msgid "admin.saml-apps.empty"
 msgstr "还没有 SAML 应用"
-
-#. js-lingui-explicit-id
-#: src/pages/admin/users/AccountSignInLocksSection.tsx
-msgid "admin.user.sign-in-locks.empty"
-msgstr "没有被锁定的登录方式"
 
 #. js-lingui-explicit-id
 #: src/pages/devices/DeviceSessionList.tsx
@@ -6249,19 +6244,9 @@ msgid "settings.mail.enabled"
 msgstr "已开启"
 
 #. js-lingui-explicit-id
-#: src/pages/admin/users/AccountSignInLocksSection.tsx
-msgid "admin.user.sign-in-locks.known-browser"
-msgstr "在此账号登录过的一个浏览器上"
-
-#. js-lingui-explicit-id
 #: src/pages/public/Pair.tsx
 msgid "pair.description"
 msgstr "在已登录 {instance} 的设备上打开“<0>设备</0>”，输入下面的配对码。"
-
-#. js-lingui-explicit-id
-#: src/pages/admin/users/AccountSignInLocksSection.tsx
-msgid "admin.user.sign-in-locks.other-browsers"
-msgstr "在此账号未登录过的浏览器上"
 
 #. js-lingui-explicit-id
 #: src/components/custom/OutlineRail.tsx
@@ -6499,6 +6484,11 @@ msgstr "检查顺序"
 #: src/components/custom/AccountMenuItems.tsx
 msgid "account_menu.others"
 msgstr "其他账号"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.other-browsers"
+msgstr "其他浏览器"
 
 #. js-lingui-explicit-id
 #: src/pages/profile/AvatarPanel.tsx
@@ -6816,6 +6806,11 @@ msgstr "预览尺寸"
 #: src/pages/admin/settings/sign-in-page/SignInPageEditor.tsx
 msgid "settings.sign-in.preview.theme"
 msgstr "预览主题"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.known-browser"
+msgstr "曾登录的浏览器"
 
 #. js-lingui-explicit-id
 #: src/pages/profile/EmailsPanel.tsx
@@ -8740,7 +8735,7 @@ msgstr "登录锁定"
 #. js-lingui-explicit-id
 #: src/pages/admin/users/AccountSignInLocksSection.tsx
 msgid "admin.user.sign-in-locks.description"
-msgstr "因多次尝试失败而暂停的登录方式。每项锁定到所示时间会自动解除。"
+msgstr "因多次验证失败而锁定的登录方式，到期自动解除。"
 
 #. js-lingui-explicit-id
 #: src/components/custom/ObjectHeader.tsx
@@ -11312,6 +11307,11 @@ msgstr "新账号的用户名"
 #: src/pages/admin/users/AdminUsers.tsx
 msgid "admin.users.search.placeholder"
 msgstr "用户名或显示名称"
+
+#. js-lingui-explicit-id
+#: src/components/custom/UsernameIdentifierNotice.tsx
+msgid "principal-source.username.warning.title"
+msgstr "用户名可能被重复使用"
 
 #. js-lingui-explicit-id
 #: src/api/errors.ts

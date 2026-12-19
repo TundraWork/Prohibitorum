@@ -116,7 +116,7 @@ describe("the headers table", () => {
 });
 
 describe("the username warning", () => {
-  const warning = "A deleted account's username can be registered again";
+  const warning = "Usernames can be reused";
 
   it("shows while Remote-User is the username, and not for another source", async () => {
     const user = userEvent.setup();

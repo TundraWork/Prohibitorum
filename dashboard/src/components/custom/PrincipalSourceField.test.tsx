@@ -30,7 +30,7 @@ describe("PrincipalSourceField", () => {
     ).toHaveTextContent("Username");
     expect(
       screen.getByText(
-        "Human-readable. Freed for a later account when its account is deleted.",
+        "Human-readable. Can be reused after the account is deleted.",
       ),
     ).toBeInTheDocument();
   });

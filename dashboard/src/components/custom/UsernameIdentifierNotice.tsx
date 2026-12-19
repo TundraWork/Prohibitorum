@@ -18,15 +18,14 @@ export function UsernameIdentifierNotice() {
       <SurfaceAlert.Content>
         <SurfaceAlert.Title>
           <Trans id="principal-source.username.warning.title">
-            A deleted account's username can be registered again
+            Usernames can be reused
           </Trans>
         </SurfaceAlert.Title>
         <SurfaceAlert.Description>
           <Trans id="principal-source.username.warning.body">
-            Deleting an account frees its username for a later account. The
-            application then treats that account as the earlier user, with the
-            earlier user's data and permissions. The account ID never changes
-            and does not have this problem.
+            After an account is deleted, its username can be registered by a new
+            account, which this application will treat as the original user. Use
+            the account ID instead.
           </Trans>
         </SurfaceAlert.Description>
       </SurfaceAlert.Content>
