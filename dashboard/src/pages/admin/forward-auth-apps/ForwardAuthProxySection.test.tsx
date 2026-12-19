@@ -100,8 +100,6 @@ describe("the Traefik configuration", () => {
     expect(
       screen.queryByRole("button", { name: "Copy the Traefik configuration" }),
     ).toBeNull();
-    expect(
-      screen.getByText(/The saved hostname is not valid/),
-    ).toBeVisible();
+    expect(screen.getByText(/The saved hostname is not valid/)).toBeVisible();
   });
 });

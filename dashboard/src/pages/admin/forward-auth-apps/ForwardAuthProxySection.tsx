@@ -86,21 +86,21 @@ export function ForwardAuthProxySection({ app }: { app: ForwardAuthApp }) {
       }
       action={
         snippet !== null && (
-        <Button
-          variant="outline"
-          aria-label={t({
-            id: "admin.forward-auth-apps.traefik.copy-label",
-            message: "Copy the Traefik configuration",
-          })}
-          onClick={() => copy(snippet)}
-        >
-          {state === "copied" ? (
-            <CheckIcon aria-hidden="true" className="text-success" />
-          ) : (
-            <CopyIcon aria-hidden="true" />
-          )}
-          <Trans id="admin.forward-auth-apps.traefik.copy">Copy</Trans>
-        </Button>
+          <Button
+            variant="outline"
+            aria-label={t({
+              id: "admin.forward-auth-apps.traefik.copy-label",
+              message: "Copy the Traefik configuration",
+            })}
+            onClick={() => copy(snippet)}
+          >
+            {state === "copied" ? (
+              <CheckIcon aria-hidden="true" className="text-success" />
+            ) : (
+              <CopyIcon aria-hidden="true" />
+            )}
+            <Trans id="admin.forward-auth-apps.traefik.copy">Copy</Trans>
+          </Button>
         )
       }
     >
@@ -112,7 +112,7 @@ export function ForwardAuthProxySection({ app }: { app: ForwardAuthApp }) {
               <Trans id="admin.forward-auth-apps.traefik.invalid-host">
                 The saved hostname is not valid, so no configuration can be
                 generated. The configuration will be shown here once a valid
-                hostname is saved in the service settings.
+                hostname is saved in the Service section.
               </Trans>
             </SurfaceAlert.Title>
           </SurfaceAlert.Content>

@@ -1184,6 +1184,11 @@ msgid "admin.saml-apps.mapping.name.duplicate"
 msgstr "已有属性使用此名称。"
 
 #. js-lingui-explicit-id
+#: src/api/errors.ts
+msgid "error.forward_auth_host_taken"
+msgstr "已有其他前向认证应用使用此主机名。"
+
+#. js-lingui-explicit-id
 #: src/pages/admin/settings/NetworkPanel.tsx
 msgid "settings.network.strategy.header"
 msgstr "指定请求头"
@@ -3761,6 +3766,21 @@ msgstr "加密证书"
 
 #. js-lingui-explicit-id
 #: src/pages/devices/DeviceSessionList.tsx
+msgid "devices.sessions.end_others"
+msgstr "结束其他所有会话"
+
+#. js-lingui-explicit-id
+#: src/pages/devices/DeviceSessionList.tsx
+msgid "devices.sessions.end_others.title"
+msgstr "是否结束其他所有会话？"
+
+#. js-lingui-explicit-id
+#: src/pages/devices/DeviceSessionList.tsx
+msgid "devices.sessions.end_others.action"
+msgstr "结束其他会话"
+
+#. js-lingui-explicit-id
+#: src/pages/devices/DeviceSessionList.tsx
 msgid "devices.sessions.revoke.action"
 msgstr "结束会话"
 
@@ -4130,6 +4150,11 @@ msgstr "你能使用的所有应用"
 #: src/pages/admin/groups/explain-labels.ts
 msgid "admin.group.explain.all"
 msgstr "以下条件全部满足"
+
+#. js-lingui-explicit-id
+#: src/pages/devices/DeviceSessionList.tsx
+msgid "devices.sessions.end_others.body"
+msgstr "除本设备外，所有设备将立即退出登录，正在进行的操作将中断。"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/identity-providers/ProviderClaimsSection.tsx
@@ -6499,6 +6524,11 @@ msgstr "其他账号"
 #: src/pages/profile/AvatarPanel.tsx
 msgid "profile.avatar.description"
 msgstr "其他人及你授权的应用将可以看到你设置的头像。"
+
+#. js-lingui-explicit-id
+#: src/api/success-messages.ts
+msgid "success.sessions.others_ended"
+msgstr "已结束其他所有会话"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/identity-providers/provider-options.ts
@@ -9198,7 +9228,7 @@ msgstr "该应用已不存在。"
 #. js-lingui-explicit-id
 #: src/api/errors.ts
 msgid "error.oidc_client_already_exists"
-msgstr "该客户端 ID 或主机名已被占用。"
+msgstr "该客户端 ID 已被占用。"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/groups/rule-labels.ts
@@ -9874,6 +9904,11 @@ msgstr "应用指定的返回地址未在 {instance} 注册。"
 #: src/pages/admin/saml-applications/AdminSamlApplications.tsx
 msgid "admin.saml-apps.error"
 msgstr "无法加载 SAML 应用。"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/forward-auth-apps/ForwardAuthProxySection.tsx
+msgid "admin.forward-auth-apps.traefik.invalid-host"
+msgstr "此应用保存的主机名无效，无法生成配置。在“服务”中保存有效的主机名后，配置将显示于此。"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/identity-providers/ProviderCredentialsSection.tsx
@@ -10987,6 +11022,11 @@ msgstr "请使用主机名，不要用 IP 地址。"
 #. js-lingui-explicit-id
 #: src/pages/admin/forward-auth-apps/forward-auth-validation.ts
 msgid "admin.forward-auth-apps.host.invalid"
+msgstr "请填写小写主机名，不带协议和端口，例如 app.example.com。"
+
+#. js-lingui-explicit-id
+#: src/api/errors.ts
+msgid "error.invalid_forward_auth_host"
 msgstr "请填写小写主机名，不带协议和端口，例如 app.example.com。"
 
 #. js-lingui-explicit-id

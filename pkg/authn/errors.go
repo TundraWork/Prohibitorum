@@ -365,7 +365,7 @@ func ErrInvalidForwardAuthHost() *AuthError {
 // ErrForwardAuthHostTaken is a forward-auth host another application already
 // uses.
 func ErrForwardAuthHostTaken() *AuthError {
-	return newErr(http.StatusConflict, "forward_auth_host_taken", "该主机名已被其他 forward-auth 应用使用")
+	return newErr(http.StatusConflict, "forward_auth_host_taken", "该主机名已被其他前向认证应用使用")
 }
 
 func ErrUsernameImmutable() *AuthError {

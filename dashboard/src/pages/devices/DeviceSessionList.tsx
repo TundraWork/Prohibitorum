@@ -7,7 +7,10 @@ import {
 import { LogOut, MonitorSmartphone } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import type { components } from "@/api/generated/schema";
-import { revokeSessionMutationOptions } from "@/api/mutations";
+import {
+  revokeOtherSessionsMutationOptions,
+  revokeSessionMutationOptions,
+} from "@/api/mutations";
 import { sessionsQueryOptions } from "@/api/queries";
 import { quietQuery, withInlineReport } from "@/app/query-client";
 import { Button } from "@/components/custom/Button";
@@ -42,7 +45,9 @@ const watchInterval = 3000;
 /**
  * The devices signed in to this account, one session each. The server marks
  * the row belonging to the current request and refuses to end it, so that row
- * says to use sign out instead of offering an action that would fail.
+ * says to use sign out instead of offering an action that would fail. Under
+ * the list, ending every other session at once is the action over the whole
+ * list; it is drawn only while there is another session to end.
  *
  * An approved device signs in on its own, a moment later. While `watchUntil`
  * holds, the list says it is waiting and asks again every few seconds, until
@@ -66,12 +71,18 @@ export function DeviceSessionList({
     },
   });
   const [target, setTarget] = useState<Session | null>(null);
+  const [endingOthers, setEndingOthers] = useState(false);
   const { error, clear, report } = useInlineFailure();
 
   // The failure is drawn on this page, so the toast stays silent.
   const revoke = useMutation(
     withInlineReport(revokeSessionMutationOptions(queryClient), true),
   );
+  const revokeOthers = useMutation(
+    withInlineReport(revokeOtherSessionsMutationOptions(queryClient), true),
+  );
+  const busy = revoke.isPending || revokeOthers.isPending;
+  const hasOthers = data.some((session) => !session.isCurrent);
 
   const waiting = useWaiting(watchUntil, data.length);
 
@@ -110,6 +121,21 @@ export function DeviceSessionList({
             }
           />
         }
+        footer={
+          hasOthers && (
+            <Button
+              variant="destructive-outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => setEndingOthers(true)}
+            >
+              <LogOut aria-hidden="true" />
+              <Trans id="devices.sessions.end_others">
+                End all other sessions
+              </Trans>
+            </Button>
+          )
+        }
       >
         {data.map((session) => {
           const device = deviceLabel(session.userAgent);
@@ -144,7 +170,7 @@ export function DeviceSessionList({
                       id: "devices.sessions.end.named",
                       message: `End the session on ${device}`,
                     })}
-                    disabled={revoke.isPending}
+                    disabled={busy}
                     onClick={() => setTarget(session)}
                     variant="destructive-outline"
                     size="icon-sm"
@@ -190,6 +216,41 @@ export function DeviceSessionList({
             onError: (failure) => {
               report(failure);
               setTarget(null);
+            },
+          });
+        }}
+      />
+
+      <ConfirmDialog
+        isOpen={endingOthers}
+        onOpenChange={(open) => !open && setEndingOthers(false)}
+        status="danger"
+        title={
+          <Trans id="devices.sessions.end_others.title">
+            End all other sessions?
+          </Trans>
+        }
+        body={
+          <p>
+            <Trans id="devices.sessions.end_others.body">
+              Every device except this one is signed out immediately. Anything
+              in progress on them stops.
+            </Trans>
+          </p>
+        }
+        confirmLabel={
+          <Trans id="devices.sessions.end_others.action">
+            End other sessions
+          </Trans>
+        }
+        isPending={revokeOthers.isPending}
+        onConfirm={() => {
+          clear();
+          revokeOthers.mutate(undefined, {
+            onSuccess: () => setEndingOthers(false),
+            onError: (failure) => {
+              report(failure);
+              setEndingOthers(false);
             },
           });
         }}

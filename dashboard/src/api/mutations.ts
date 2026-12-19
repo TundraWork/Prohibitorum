@@ -726,8 +726,12 @@ export function deleteCredentialMutationOptions(queryClient: QueryClient) {
         sudoReason.deletePasskey,
       );
     },
+    // The change signs the account out of its other sessions.
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: ["session", "credentials"] }),
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["session", "credentials"] }),
+        queryClient.invalidateQueries({ queryKey: ["session", "sessions"] }),
+      ]),
   });
 }
 
@@ -746,8 +750,12 @@ export function setPasswordMutationOptions(queryClient: QueryClient) {
         sudoReason.changePassword,
       );
     },
+    // The change signs the account out of its other sessions.
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: ["session", "factors"] }),
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["session", "factors"] }),
+        queryClient.invalidateQueries({ queryKey: ["session", "sessions"] }),
+      ]),
   });
 }
 
@@ -763,8 +771,12 @@ export function replaceTotpMutationOptions(queryClient: QueryClient) {
           ),
         sudoReason.replaceAuthenticator,
       ),
+    // The change signs the account out of its other sessions.
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: ["session", "factors"] }),
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["session", "factors"] }),
+        queryClient.invalidateQueries({ queryKey: ["session", "sessions"] }),
+      ]),
   });
 }
 
@@ -784,8 +796,12 @@ export function passwordTotpMutationOptions(queryClient: QueryClient) {
           ),
         sudoReason.setPasswordAndAuthenticator,
       ),
+    // The change signs the account out of its other sessions.
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: ["session", "factors"] }),
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["session", "factors"] }),
+        queryClient.invalidateQueries({ queryKey: ["session", "sessions"] }),
+      ]),
   });
 }
 
@@ -802,8 +818,12 @@ export function regenerateRecoveryCodesMutationOptions(
           ),
         sudoReason.regenerateRecoveryCodes,
       ),
+    // The change signs the account out of its other sessions.
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: ["session", "factors"] }),
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["session", "factors"] }),
+        queryClient.invalidateQueries({ queryKey: ["session", "sessions"] }),
+      ]),
   });
 }
 
@@ -817,8 +837,12 @@ export function revokePasswordTotpMutationOptions(queryClient: QueryClient) {
         sudoReason.revokePasswordTotp,
       );
     },
+    // The change signs the account out of its other sessions.
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: ["session", "factors"] }),
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["session", "factors"] }),
+        queryClient.invalidateQueries({ queryKey: ["session", "sessions"] }),
+      ]),
   });
 }
 
@@ -832,6 +856,19 @@ export function revokeSessionMutationOptions(queryClient: QueryClient) {
       await client.POST("/api/prohibitorum/me/sessions/revoke", {
         body: { id },
       });
+    },
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: ["session", "sessions"] }),
+  });
+}
+
+/** Ends every session of the account but the current one. */
+export function revokeOtherSessionsMutationOptions(queryClient: QueryClient) {
+  return mutationOptions({
+    meta: { success: successMessage.endOtherSessions },
+    retry: false,
+    mutationFn: async () => {
+      await client.POST("/api/prohibitorum/me/sessions/revoke-others");
     },
     onSuccess: () =>
       queryClient.invalidateQueries({ queryKey: ["session", "sessions"] }),
@@ -853,8 +890,12 @@ export function unlinkIdentityMutationOptions(queryClient: QueryClient) {
         sudoReason.unlinkIdentity,
       );
     },
+    // Unlinking signs the account out of its other sessions.
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: ["session", "identities"] }),
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["session", "identities"] }),
+        queryClient.invalidateQueries({ queryKey: ["session", "sessions"] }),
+      ]),
   });
 }
 

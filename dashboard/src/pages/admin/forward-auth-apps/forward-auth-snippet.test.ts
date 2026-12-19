@@ -23,7 +23,12 @@ const manual = readFileSync(
 const origin = "https://auth.example.com";
 const host = "app.acme.io";
 
-const snippet = () => forwardAuthSnippet({ baseUrl: origin, host });
+/** The snippet for the registered host, which is a hostname and so has one. */
+function snippet(): string {
+  const block = forwardAuthSnippet({ baseUrl: origin, host });
+  if (block === null) throw new Error(`no snippet for ${host}`);
+  return block;
+}
 
 /**
  * One fenced YAML block from the manual, from its first line to the closing

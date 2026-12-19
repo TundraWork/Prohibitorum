@@ -217,6 +217,44 @@ describe("signed-in devices", () => {
     expect(requests("/me/sessions/revoke")).toHaveLength(1);
   });
 
+  it("ends every other session at once after confirming", async () => {
+    serve(
+      () => Response.json(pairing()),
+      (path) =>
+        path.endsWith("/me/sessions/revoke-others")
+          ? Response.json({ revoked: 1 })
+          : undefined,
+    );
+    const user = userEvent.setup();
+    mount();
+
+    await user.click(
+      await screen.findByRole("button", { name: "End all other sessions" }),
+    );
+    const confirm = await screen.findByRole("alertdialog", {
+      name: "End all other sessions?",
+    });
+    await user.click(
+      within(confirm).getByRole("button", { name: "End other sessions" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+    );
+    expect(requests("/me/sessions/revoke-others")).toHaveLength(1);
+    expect(notifySuccess).toHaveBeenCalled();
+  });
+
+  it("offers no way to end other sessions when this is the only one", async () => {
+    sessions = [session(1, firefoxLinux)];
+    serve(() => Response.json(pairing()));
+    mount();
+
+    await screen.findByRole("list", { name: "Signed-in devices" });
+    expect(
+      screen.queryByRole("button", { name: "End all other sessions" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("reports a failed end once, in the page, and not as a toast", async () => {
     serve(
       () => Response.json(pairing()),

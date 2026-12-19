@@ -90,6 +90,7 @@ func (s *Server) handleMePasswordTOTPVerifyHTTP(w http.ResponseWriter, r *http.R
 	for range recoveryCodes {
 		audit.RecordOrLog(r.Context(), s.Audit, audit.Record{AccountID: &acctID, Factor: audit.FactorRecoveryCode, Event: audit.EventRegister})
 	}
+	_, _ = s.signOutOtherSessions(r.Context(), sess, "password_totp_set")
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"recovery_codes": recoveryCodes})

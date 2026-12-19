@@ -120,7 +120,7 @@ describe("the service section", () => {
     mount(forwardAuthAppFixture(), (request) =>
       request.method === "PUT"
         ? Response.json(
-            { code: "oidc_client_already_exists", requestId: "test" },
+            { code: "forward_auth_host_taken", requestId: "test" },
             { status: 409 },
           )
         : undefined,
@@ -131,7 +131,9 @@ describe("the service section", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     expect(
-      await screen.findByText("That Client ID or host name is already in use."),
+      await screen.findByText(
+        "Another forward-auth application already uses this hostname.",
+      ),
     ).toBeVisible();
     expect(host).toHaveAttribute("aria-invalid", "true");
     expect(notifyError).not.toHaveBeenCalled();

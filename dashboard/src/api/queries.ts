@@ -166,10 +166,19 @@ export function accountChooserQueryOptions(ticket: string) {
   });
 }
 
+/**
+ * Drops what the signed-in account read: every query marked
+ * `requiresSession`, and every management read (`["admin", …]`). What a
+ * management read returns depends on who asks — a delegated manager sees only
+ * the applications assigned to them — so none of it may outlive the account
+ * that read it into a tab another account signs in to next (PHB-265).
+ */
 export async function clearSessionQueries(queryClient: QueryClient) {
   const filters = {
-    predicate: (query: { meta?: Record<string, unknown> }) =>
-      query.meta?.requiresSession === true,
+    predicate: (query: {
+      meta?: Record<string, unknown>;
+      queryKey: readonly unknown[];
+    }) => query.meta?.requiresSession === true || query.queryKey[0] === "admin",
   };
   await queryClient.cancelQueries(filters);
   queryClient.removeQueries(filters);
@@ -476,11 +485,9 @@ export function federationProvidersQueryOptions() {
 /* ---------------------------------------------------------------- admin -- */
 
 /**
- * Management reads deliberately carry no `meta: { requiresSession: true }`.
- * That marker is how signing out finds the queries holding *this session's*
- * private data; the admin directory belongs to the instance, not to whoever is
- * signed in, so a sign-out leaves it cached rather than cancelling and removing
- * it (`clearSessionQueries`).
+ * Management reads carry no `meta: { requiresSession: true }`: they all live
+ * under the `admin` key, and `clearSessionQueries` drops that whole key when
+ * the account changes, since what they return depends on who reads them.
  */
 
 /** The filters `GET /accounts` accepts; all optional and all server-side. */
