@@ -103,7 +103,7 @@ When a user adds a passkey via `POST /api/prohibitorum/me/credentials/register/{
 
 For users without passkey-capable devices. Both factors required; neither alone produces a session.
 
-- **Password.** argon2id PHC string at rest, salted per row, params tunable via `configx.PasswordHashParams`. On successful verify, if the stored hash uses parameters below the current configured set, re-hash and update. Persistent failed-attempt counter in `auth_throttle` (per RFC 4226 §7.3, cross-restart).
+- **Password.** argon2id PHC string at rest, salted per row, params tunable via `configx.PasswordHashParams`. On successful verify, if the stored hash uses parameters below the current configured set, re-hash and update. Persistent failed-attempt counter in `auth_throttle` (per RFC 4226 §7.3, cross-restart); each attempt is charged before the hash runs (see "Password brute-force" below).
 - **TOTP.** AES-256-GCM at rest with versioned DEK (`PROHIBITORUM_DATA_ENCRYPTION_KEY_V<n>`); AAD = `'totp:'||account_id||':'||key_version` so ciphertext can't be copied between rows. Per RFC 6238: ±1 period drift, `totp_credential.last_step` defeats same-step replay (§5.2). SHA1 default for Google Authenticator interop.
 - **Recovery codes.** 10 codes shown once at TOTP enrollment; argon2id PHC at rest; single-use; redemption context (session, IP) captured for audit (`recovery_code.used_session_id`, `used_ip`).
 
@@ -350,7 +350,8 @@ SAML IdP flow:
 - `recovery_code` — account_id, hash (PHC), used_at, used_session_id, used_ip.
 - `enrollment` — token, intent, target_account_id, template_*, template_attributes jsonb, expected_upstream_idp_slug, expires_at, consumed_at.
 - `credential_event` — append-only audit log: account_id, factor, event, credential_ref, ip, user_agent, detail jsonb, at.
-- `auth_throttle` — `(account_id, factor)` PK, failed_attempts, window_start, locked_until. Persists across restarts.
+- `auth_throttle` — `(account_id, factor, bucket)` PK, failed_attempts, window_start, last_attempt_at, locked_until. `bucket` is empty for the count every browser shares, or the digest of a browser cookie for a browser the account signed in on. Persists across restarts.
+- `trusted_browser` — `(account_id, browser_hash)` PK, created_at, last_seen_at: the browsers (SHA-256 of the HttpOnly `prohibitorum_browser` cookie) that signed in to the account in the last 400 days.
 - `signing_key` — kid, algorithm, use (sig/enc), public_jwk, x509_cert_pem, private_pem_enc + private_pem_nonce + key_version (AES-256-GCM-sealed private key), status (pending/active/decommissioning/retired), activated_at, decommissioned_at, retire_after. One row services both OIDC (via JWK) and SAML (via x509 cert). Partial unique index `one_active_signing_key (use) WHERE status='active'` ensures exactly one active signer per key-use value.
 - `oidc_client` — downstream OIDC and forward-auth application metadata, including the restriction flag and client_auth_method (client_secret or none). Confidential clients accept either Basic or POST credentials. Forward-auth is identified by its forward-auth fields rather than a second policy table.
 - `saml_sp` + `saml_sp_acs` + `saml_sp_key` + `saml_subject_id` + `saml_session` — SAML SP registry, multi-endpoint ACS list, signing/encryption cert set, stable pairwise NameID, SLO session bookkeeping, and the restriction flag.
@@ -367,9 +368,10 @@ SAML IdP flow:
 - `session:<acct>:<SHA-256(token)>` → `SessionData` (sliding-refresh metadata); the raw cookie token is never a key. A browser signed in to several accounts holds one such session per account; the session cookies list them (`api.md`, "Browser sessions and accounts").
 - `account-chooser:<nonce>` → the account a protocol flow should use, once the user picks it (10 minutes, bound to the flow kind and application).
 - `webauthn_ceremony:{login,enroll,add,sudo}:<token>` → go-webauthn `SessionData`.
-- `pairing:id:<id>` / `pairing:code:<code>` → device pairing state.
+- `pairing:id:<SHA-256(secret)>` / `pairing:code:<code>` → device pairing state; the secret lives only in the initiating browser's HttpOnly pairing cookie, and the code index points at the digest.
+- `partial_session:<SHA-256(token)>`, `fa:session:<SHA-256(token)>`, `fa:signout:<SHA-256(token)>`, `federation:flow:<SHA-256(id)>` (and its `:lock`), `federation:confirm:<SHA-256(token)>` → password-step partial sessions, forward-auth sessions and sign-out passes, federation flows and confirmation grants. Like console sessions, they are keyed by the base64url digest of the token (`kv.TokenKey`), never the token.
 - `email-code:<emailID>` → verification-code record (hash, attempts) with 15-minute TTL; `email-code:cooldown|account|address:*` and `email-test:admin:*` rate-limit keys (never keyed by IP).
-- `oidc:code:<random>` → `AuthCodeData` (account_id, client_id, scope, nonce, code_challenge, redirect_uri, consumed_at).
+- `oidc:code:<SHA-256(code)>` → `AuthCodeData` (account_id, client_id, scope, nonce, code_challenge, redirect_uri, consumed_at); `oidc:code:used:<SHA-256(code)>` is the replay marker.
 - `oidc:refresh:<random>` → `RefreshTokenData` (account_id, client_id, scope, family, rotated_from).
 - `oidc:fed:state:<random>` → upstream-OIDC RP state with snapshotted `expected_iss` + `expected_token_endpoint`, nonce, code_verifier, return_to.
 
@@ -388,8 +390,9 @@ SAML IdP flow:
 
 ## Threat model
 
-- **Password brute-force.** Per-account exponential backoff in `auth_throttle(account_id, factor='password')`, persistent across restarts (RFC 4226 §7.3). argon2id params tuned for ≥250ms/verify on prod hardware. No email-channel reset; recovery requires an admin enrollment or proof of an already-linked VRChat profile followed by credential replacement.
-- **TOTP code guessing.** 6-digit space = 10^6. Rate-limit ≤5 attempts / 5 min per account in `auth_throttle`. Same-step replay defeated by `totp_credential.last_step` (RFC 6238 §5.2).
+- **Password brute-force.** Per-account exponential backoff in `auth_throttle(account_id, factor='password')`, persistent across restarts (RFC 4226 §7.3). Each attempt is charged in one statement that refuses while the count is locked, before the credential is checked, so concurrent guesses get no more checks than the schedule allows. argon2id params tuned for ≥250ms/verify on prod hardware. No email-channel reset; recovery requires an admin enrollment or proof of an already-linked VRChat profile followed by credential replacement.
+- **Lockout as denial of service.** Failures from browsers that never signed in to the account share one count; a browser the account signed in on keeps its own (`trusted_browser`), so someone who knows only the username cannot lock the owner out of a browser they already use. A count with no attempt for `auth.throttle_quiet_period` (24 h) starts over; an administrator can lift the locks (`POST /accounts/sign-in-locks/clear`), and a completed reset clears them.
+- **TOTP code guessing.** 6-digit space = 10^6. The same `auth_throttle` schedule with each attempt charged before the code is compared, so a burst of concurrent guesses gets the schedule's free attempts and no more. Same-step replay defeated by `totp_credential.last_step` (RFC 6238 §5.2).
 - **Recovery-code theft.** Codes shown exactly once, argon2id-hashed at rest, single-use, redemption context captured.
 - **Cross-account ciphertext swap.** AES-GCM AAD binds ciphertext to its row identity — copying ciphertext between rows fails decryption.
 - **DEK compromise / rotation.** Versioned key set; row `key_version` selects decryptor. Rotation: deploy `_V2`, re-encrypt rows on next touch, retire `_V1` once `MAX(key_version)` reaches 2.
@@ -406,7 +409,8 @@ SAML IdP flow:
 - **SAML XML signature wrapping (XSW).** crewjam/saml's post-canonicalization signature verification; reject assertions with multiple `Signature` elements or unexpected structure.
 - **Stolen session cookie.** Live `account.disabled` check on every request + sudo for sensitive actions.
 - **Scoped policy administration.** A delegated manager is authorized only after an exact app-kind and assignment check; ambiguous unassigned, wrong-kind, missing, and deleted app lookups fail as the same not-found response. Assignment never supplies downstream access, and live policy checks prevent a stale credential family from restoring it.
-- **Bearer-token URL leak.** Device pairing avoids it; admin-issued recovery is the only bearer-token surface, gated by short TTL.
+- **Bearer-token URL leak.** Device pairing avoids it: the code the approver types names the pairing but does not redeem it, and status and redemption need the initiating browser's HttpOnly pairing cookie. Admin-issued enrollment links are the only bearer-token URLs, gated by short TTL; issuing a new reset link, completing a reset or disabling the account retires the account's other reset links.
+- **Login CSRF from a sibling subdomain.** In a secure deployment every cookie that binds sign-in state to the browser (sessions, federation state and confirmation grants, WebAuthn ceremonies, the protocol handoff, the OIDC test, pairing, browser) is `__Host-` prefixed, so another host under the same registrable domain cannot plant one.
 
 See `audit.md` for the per-layer compliance matrix and `status.md` for known limits and the roadmap.
 

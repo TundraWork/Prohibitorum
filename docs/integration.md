@@ -494,7 +494,7 @@ The partial token is single-use. Invalid recovery or TOTP input changes no crede
 
 When all codes are consumed, the user or an admin calls `/me/recovery-codes/regenerate` after sudo.
 
-Auth failures at either step increment the per-`(account, factor)` row in `auth_throttle` with exponential backoff `[0,0,1s,2s,4s,8s,16s,32s,1m,2m,4m,8m,15m]`. A locked row returns `429 Too Many Requests` with `Retry-After: <seconds>`, and the expensive crypto check is skipped — no oracle for "is this account currently locked?"
+Each attempt at either step is charged to the per-`(account, factor)` count in `auth_throttle` before the credential is checked, with exponential backoff `[0,0,1s,2s,4s,8s,16s,32s,1m,2m,4m,8m,15m]`; a success clears it. Browsers the account never signed in on share one count, and a browser it signed in on keeps its own. A locked count returns `429 Too Many Requests` with `Retry-After: <seconds>` at the TOTP and recovery-code step, and the expensive crypto check is skipped; `/auth/password/begin` answers a lock like a wrong password (`401 bad_credentials`) — no oracle for "is this account currently locked?"
 
 ### Setting a password
 
