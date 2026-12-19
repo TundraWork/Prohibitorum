@@ -173,15 +173,18 @@ func (s *Server) handleMeIdentitiesUnlinkHTTP(w http.ResponseWriter, r *http.Req
 		auditUpstreamSub string
 		unlinkedIdpID    int64
 	)
-	if identRows, _ := q.ListAccountIdentitiesByAccount(r.Context(), sess.Account.ID); identRows != nil {
-		for _, row := range identRows {
-			if row.ID == id64 {
-				auditIdpSlug = row.IdpSlug
-				auditUpstreamIs = row.UpstreamIss
-				auditUpstreamSub = row.UpstreamSub
-				unlinkedIdpID = row.UpstreamIdpID
-				break
-			}
+	identRows, err := q.ListAccountIdentitiesByAccount(r.Context(), sess.Account.ID)
+	if err != nil {
+		writeAuthErr(w, err)
+		return
+	}
+	for _, row := range identRows {
+		if row.ID == id64 {
+			auditIdpSlug = row.IdpSlug
+			auditUpstreamIs = row.UpstreamIss
+			auditUpstreamSub = row.UpstreamSub
+			unlinkedIdpID = row.UpstreamIdpID
+			break
 		}
 	}
 

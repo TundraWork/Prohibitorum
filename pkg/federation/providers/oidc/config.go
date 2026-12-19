@@ -206,8 +206,8 @@ func validateConfig(c Config) error {
 	if c.TokenAuthMethod == "none" && c.PKCEMethod != "S256" {
 		return errors.New("federation/oidc: public clients require S256")
 	}
-	if c.PKCEMethod == "off" && c.Endpoints.JWKS != nil && *c.Endpoints.JWKS == jwksNone {
-		return errors.New("federation/oidc: PKCE off requires ID token verification; JWKS none needs S256")
+	if c.PKCEMethod == "off" && (c.Endpoints.JWKS != nil && *c.Endpoints.JWKS == jwksNone || !slices.Contains(c.Scopes, "openid")) {
+		return errors.New("federation/oidc: PKCE off requires an ID token: the openid scope and a JWKS endpoint, or S256")
 	}
 	// Both checks name a setting the ID token needs: the upstream issues one
 	// only for the openid scope, and JWKS none leaves nothing to verify it

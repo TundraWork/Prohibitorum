@@ -359,14 +359,14 @@ func (a *Adapter) Advance(ctx context.Context, provider federationcore.Provider,
 	return result, nil
 }
 
-// profileClaims returns the claim names login maps into the username, display
-// name, email and picture, with the OIDC defaults for unset overrides.
 // standardEmailClaim is the one claim email_verified speaks for (OIDC Core
 // 5.1). An address read from any other claim, such as Entra's upn or a
 // profile field the person edits, counts as unverified: the provider has
 // vouched for nothing about it.
 const standardEmailClaim = "email"
 
+// profileClaims returns the claim names login maps into the username, display
+// name, email and picture, with the OIDC defaults for unset overrides.
 func (c Config) profileClaims() (username, displayName, email, picture string) {
 	username, displayName, email, picture = c.UsernameClaim, c.DisplayNameClaim, c.EmailClaim, c.PictureClaim
 	if username == "" {

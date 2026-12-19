@@ -67,12 +67,17 @@ func TestUpstreamPKCES256MigrationPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	config := func(pkce, jwks, userinfo string) string {
+	config := func(pkce, jwks, userinfo string, scopes ...string) string {
+		scopeList := `["openid"]`
+		if len(scopes) > 0 {
+			raw, _ := json.Marshal(scopes)
+			scopeList = string(raw)
+		}
 		endpoints := `{"authorization":null,"token":null,"userinfo":null,"jwks":null}`
 		if jwks != "" {
 			endpoints = `{"authorization":null,"token":null,"userinfo":"` + userinfo + `","jwks":"` + jwks + `"}`
 		}
-		return `{"issuerUrl":"https://issuer.example","clientId":"client","scopes":["openid"],"allowedDomains":[],"usernameClaim":"preferred_username","displayNameClaim":"name","emailClaim":"email","pictureClaim":"picture","subjectClaim":"sub","requireVerifiedEmail":true,"allowPrivateNetwork":false,"configurationMode":"discovery","endpoints":` + endpoints + `,"tokenAuthMethod":"client_secret_basic","pkceMethod":"` + pkce + `"}`
+		return `{"issuerUrl":"https://issuer.example","clientId":"client","scopes":` + scopeList + `,"allowedDomains":[],"usernameClaim":"preferred_username","displayNameClaim":"name","emailClaim":"email","pictureClaim":"picture","subjectClaim":"sub","requireVerifiedEmail":true,"allowPrivateNetwork":false,"configurationMode":"discovery","endpoints":` + endpoints + `,"tokenAuthMethod":"client_secret_basic","pkceMethod":"` + pkce + `"}`
 	}
 	rows := []struct {
 		slug, protocol, config, want string
@@ -80,6 +85,7 @@ func TestUpstreamPKCES256MigrationPostgres(t *testing.T) {
 		{"plain", "oidc", config("plain", "", ""), "S256"},
 		{"off-none", "oidc", config("off", "none", "https://issuer.example/userinfo"), "S256"},
 		{"off-jwks", "oidc", config("off", "", ""), "off"},
+		{"off-no-openid", "oidc", config("off", "", "", "profile"), "S256"},
 		{"s256", "oidc", config("S256", "", ""), "S256"},
 		{"steam", "steam", `{}`, ""},
 	}
