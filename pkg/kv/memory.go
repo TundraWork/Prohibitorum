@@ -164,18 +164,18 @@ func (m *MemoryStore) FencedCompareAndSwap(_ context.Context, fenceKey, fenceVal
 	return true, nil
 }
 
-// ScanEntries implements Store.ScanEntries by iterating in-memory items
-// with glob matching. Returns all matching entries in one shot (NextCursor=0).
+// ScanEntries implements Store.ScanEntries by matching a snapshot of the
+// cache with glob patterns. Returns all matching entries in one shot
+// (NextCursor=0). The snapshot (Items) is taken under the cache's lock in one
+// step, so every key that exists for the whole scan is returned however other
+// requests read or write meanwhile; ttlcache's Range releases the lock between
+// items and walks a list that reads reorder, which skipped keys (PHB-260).
 func (m *MemoryStore) ScanEntries(_ context.Context, pattern string, _ uint64, _ int64) (ScanEntriesResult, error) {
 	var entries []KvEntry
-	m.cache.Range(func(item *ttlcache.Item[string, string]) bool {
-		key := item.Key()
+	for key, item := range m.cache.Items() {
 		matched, err := filepath.Match(pattern, key)
-		if err != nil {
-			return true // skip malformed pattern — treat as no match
-		}
-		if !matched {
-			return true
+		if err != nil || !matched {
+			continue // a malformed pattern matches nothing
 		}
 		var ttl int64
 		if item.TTL() == ttlcache.NoTTL {
@@ -183,13 +183,12 @@ func (m *MemoryStore) ScanEntries(_ context.Context, pattern string, _ uint64, _
 		} else {
 			remaining := time.Until(item.ExpiresAt())
 			if remaining <= 0 {
-				return true // expired
+				continue // expired
 			}
 			ttl = int64(math.Ceil(remaining.Seconds()))
 		}
 		entries = append(entries, KvEntry{Key: key, Value: item.Value(), TTL: ttl})
-		return true
-	})
+	}
 	return ScanEntriesResult{Entries: entries, NextCursor: 0}, nil
 }
 

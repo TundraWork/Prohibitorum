@@ -156,6 +156,26 @@ describe("shared server state", () => {
     expect(notices).not.toHaveBeenCalled();
   });
 
+  it("drops management reads with the account that read them", async () => {
+    // A delegated manager signing in to the tab next must not be shown the
+    // administrator's application records (PHB-265).
+    const { queryClient } = createClient();
+    queryClient.setQueryData(["admin", "oidc-applications", "wiki"], {
+      clientId: "wiki",
+    });
+    queryClient.setQueryData(["browser-accounts"], { limit: 10, accounts: [] });
+
+    await clearSessionQueries(queryClient);
+
+    expect(
+      queryClient.getQueryData(["admin", "oidc-applications", "wiki"]),
+    ).toBeUndefined();
+    expect(queryClient.getQueryData(["browser-accounts"])).toEqual({
+      limit: 10,
+      accounts: [],
+    });
+  });
+
   it("suppresses cancelled query and mutation errors without clearing unrelated state", async () => {
     const { queryClient, notices } = createClient();
     fetchBoundary.mockRejectedValue(

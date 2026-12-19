@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -882,5 +883,64 @@ func TestSession_LegacyJSONWithoutRememberLoads(t *testing.T) {
 	}
 	if data.Remember {
 		t.Error("legacy session decoded as remembered")
+	}
+}
+
+func (noopSessionQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
+}
+
+func (*blockingRevokeAllQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
+}
+
+type countingRevokeQueries struct {
+	noopSessionQueries
+	stamped atomic.Int32
+}
+
+func (q *countingRevokeQueries) RevokeAllSessionsByAccount(context.Context, int32) error {
+	q.stamped.Add(1)
+	return nil
+}
+
+// A revocation that meets the lease Load holds for one refresh waits for it
+// instead of leaving every session in place (PHB-233), and the session rows
+// are stamped even when the lease never comes free.
+func TestSession_RevokeAllWaitsForABusyLease(t *testing.T) {
+	ctx := context.Background()
+	base := kv.NewMemoryStore()
+	t.Cleanup(func() { _ = base.Close() })
+	q := &countingRevokeQueries{}
+	store := NewSessionStore(base, q, time.Hour, time.Hour)
+	token, _, err := store.Issue(ctx, 42, "ip", "ua", []string{"hwk"}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaseKey := sessionMutationLeaseKey(42)
+	if acquired, err := base.SetNX(ctx, leaseKey, "refreshing-load", time.Minute); err != nil || !acquired {
+		t.Fatal("seed lease")
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_, _ = base.CompareAndDelete(ctx, leaseKey, "refreshing-load")
+	}()
+	if n, err := store.RevokeAllForAccount(ctx, 42); err != nil || n != 1 {
+		t.Fatalf("RevokeAllForAccount = %d, %v; want 1 session ended once the lease is free", n, err)
+	}
+	if _, _, err := store.Load(ctx, 42, token, "ip", "ua"); err == nil {
+		t.Fatal("the session survived")
+	}
+
+	stalled := NewSessionStore(base, q, time.Hour, time.Hour)
+	if acquired, _ := base.SetNX(ctx, leaseKey, "stalled", time.Minute); !acquired {
+		t.Fatal("seed stalled lease")
+	}
+	before := q.stamped.Load()
+	if _, err := stalled.RevokeAllForAccount(ctx, 42); err == nil {
+		t.Fatal("a revocation that never got the lease reported success")
+	}
+	if q.stamped.Load() != before+1 {
+		t.Fatal("the session rows were not stamped while the lease stayed taken")
 	}
 }

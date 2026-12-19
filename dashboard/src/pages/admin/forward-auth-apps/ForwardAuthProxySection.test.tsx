@@ -92,4 +92,14 @@ describe("the Traefik configuration", () => {
     expect(await screen.findByText(/Could not copy/)).toBeVisible();
     expect(screen.getByRole("status")).toBeEmptyDOMElement();
   });
+
+  it("shows no configuration for a saved host that is not a hostname", () => {
+    mount("grafana.example.test`) || Host(`other.example.test");
+
+    expect(screen.queryByRole("region")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Copy the Traefik configuration" }),
+    ).toBeNull();
+    expect(screen.getByText(/The saved hostname is not valid/)).toBeVisible();
+  });
 });

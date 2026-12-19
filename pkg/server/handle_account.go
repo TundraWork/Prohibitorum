@@ -362,6 +362,37 @@ type accountUpdateQueries interface {
 	UpdateAccount(context.Context, db.UpdateAccountParams) (db.Account, error)
 	SetAccountDisabled(context.Context, db.SetAccountDisabledParams) (db.Account, error)
 	ConsumeResetEnrollmentsForAccount(context.Context, int32) error
+	RevokeAllPATsForAccount(context.Context, int32) (int64, error)
+}
+
+// retireOnDisable ends, in the disabling transaction, what would otherwise
+// come back to life when the account is enabled again: its reset links
+// (PHB-206) and its personal access tokens (PHB-217). Disabling is how an
+// administrator stops an account that may be in someone else's hands, so a
+// token issued before it is not trusted after. Returns how many tokens it
+// revoked.
+func retireOnDisable(ctx context.Context, q accountUpdateQueries, accountID int32) (int64, error) {
+	if err := q.ConsumeResetEnrollmentsForAccount(ctx, accountID); err != nil {
+		return 0, fmt.Errorf("retire reset links: %w", err)
+	}
+	n, err := q.RevokeAllPATsForAccount(ctx, accountID)
+	if err != nil {
+		return 0, fmt.Errorf("revoke personal access tokens: %w", err)
+	}
+	return n, nil
+}
+
+// auditPATsRevokedOnDisable records the tokens retireOnDisable revoked.
+func (s *Server) auditPATsRevokedOnDisable(ctx context.Context, accountID int32, revoked int64) {
+	if revoked == 0 {
+		return
+	}
+	audit.RecordOrLog(ctx, s.Audit, audit.Record{
+		AccountID: &accountID,
+		Factor:    audit.FactorPAT,
+		Event:     audit.EventRevoke,
+		Detail:    map[string]any{"reason": "account_disabled", "revoked": revoked},
+	})
 }
 
 type accountUpdateTx interface {
@@ -462,15 +493,17 @@ func (s *Server) handleUpdateAccount(ctx context.Context, in *updateAccountIn) (
 	if err != nil {
 		return nil, fmt.Errorf("handleUpdateAccount: update: %w", err)
 	}
+	var patsRevoked int64
 	if disabling {
-		if err := q.ConsumeResetEnrollmentsForAccount(ctx, updated.ID); err != nil {
-			return nil, fmt.Errorf("handleUpdateAccount: retire reset links: %w", err)
+		if patsRevoked, err = retireOnDisable(ctx, q, updated.ID); err != nil {
+			return nil, fmt.Errorf("handleUpdateAccount: %w", err)
 		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("handleUpdateAccount: commit: %w", err)
 	}
+	s.auditPATsRevokedOnDisable(ctx, updated.ID, patsRevoked)
 
 	sess := authn.SessionFromContext(ctx)
 	changes := logrus.Fields{}
@@ -582,12 +615,10 @@ func (s *Server) handleSetAccountDisabledHTTP(w http.ResponseWriter, r *http.Req
 		writeAuthErr(w, fmt.Errorf("handleSetAccountDisabled: update: %w", err))
 		return
 	}
-	// A reset link issued before the account was stopped must not come back
-	// to life when it is re-enabled (PHB-206): disabling retires them all in
-	// the same transaction.
+	var patsRevoked int64
 	if body.Disabled {
-		if err := q.ConsumeResetEnrollmentsForAccount(ctx, updated.ID); err != nil {
-			writeAuthErr(w, fmt.Errorf("handleSetAccountDisabled: retire reset links: %w", err))
+		if patsRevoked, err = retireOnDisable(ctx, q, updated.ID); err != nil {
+			writeAuthErr(w, fmt.Errorf("handleSetAccountDisabled: %w", err))
 			return
 		}
 	}
@@ -595,6 +626,7 @@ func (s *Server) handleSetAccountDisabledHTTP(w http.ResponseWriter, r *http.Req
 		writeAuthErr(w, fmt.Errorf("handleSetAccountDisabled: commit: %w", err))
 		return
 	}
+	s.auditPATsRevokedOnDisable(ctx, updated.ID, patsRevoked)
 
 	sess := authn.SessionFromContext(ctx)
 	audit.RecordOrLog(ctx, s.Audit, audit.Record{

@@ -4,14 +4,17 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"prohibitorum/pkg/audit"
@@ -24,11 +27,34 @@ import (
 const ForwardAuthPathPrefix = "/.prohibitorum-forward-auth"
 const forwardAuthCookieBase = "prohibitorum_forward_auth"
 
-// faSession is the payload stored in KV for a forward-auth session cookie.
+// faSession is the payload stored in KV for a forward-auth session cookie. It
+// stands only while everything it was minted from still does: the
+// Prohibitorum session that signed in (revoking it, by sign-out, by the
+// account's session list or by an account-wide revocation, ends this one too),
+// and the application instance and host it was minted for (an application
+// deleted and created again under the same client_id, or moved to another
+// host, starts without the old sessions).
 type faSession struct {
 	AccountID int32  `json:"account_id"`
 	ClientID  string `json:"client_id"`
-	raw       string // exact stored bytes for renewal; never serialized
+	SessionID string `json:"session_id"`
+	// ClientCreatedAt is oidc_client.created_at in microseconds, which tells
+	// one application instance from a later one with the same client_id.
+	ClientCreatedAt int64  `json:"client_created_at"`
+	Host            string `json:"host"`
+	raw             string // exact stored bytes for renewal; never serialized
+}
+
+// faClientInstance identifies a forward-auth application instance for
+// faSession.ClientCreatedAt.
+func faClientInstance(client db.GetForwardAuthClientByHostRow) int64 {
+	return client.CreatedAt.Time.UnixMicro()
+}
+
+// mintedFor reports whether the session was minted for this instance of the
+// application on this host.
+func (s *faSession) mintedFor(client db.GetForwardAuthClientByHostRow, host string) bool {
+	return s.ClientID == client.ClientID && s.ClientCreatedAt == faClientInstance(client) && s.Host == host && s.SessionID != ""
 }
 
 // faSessionKey stores a forward-auth session under the digest of its cookie
@@ -105,10 +131,69 @@ func renewFASession(ctx context.Context, store kv.Store, token string, s *faSess
 
 // faState is the payload stored in KV for a single-use OAuth2 state parameter,
 // carrying the original request URL plus the PKCE verifier.
+//
+// BrowserHash binds the flow to the browser verify redirected: the SHA-256 of
+// the login-binding cookie verify set beside the redirect. The callback URL
+// carries the code and the state, so anyone it reaches (a shared link, a
+// Referer, a log) could otherwise finish the sign-in in their own browser.
 type faState struct {
 	OriginalURL string `json:"original_url"`
 	ClientID    string `json:"client_id"`
 	Verifier    string `json:"verifier"`
+	BrowserHash string `json:"browser_hash"`
+	// BindingSecure records which name verify gave the binding cookie: the
+	// callback reads that name alone, so an unprefixed cookie a sibling host
+	// planted cannot stand in for a __Host- one.
+	BindingSecure bool `json:"binding_secure"`
+}
+
+// faBindingCookieBase names the cookie that binds a forward-auth login to the
+// browser that started it (faState.BrowserHash). It is host-only on the
+// protected host, like the session cookie, and lives as long as a state.
+const faBindingCookieBase = "prohibitorum_forward_auth_login"
+
+// faStateTTL bounds a forward-auth login from verify's redirect to the
+// callback, and with it the binding cookie.
+const faStateTTL = 5 * time.Minute
+
+func faBindingCookieName(secure bool) string {
+	if secure {
+		return "__Host-" + faBindingCookieBase
+	}
+	return faBindingCookieBase
+}
+
+func faBindingHash(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// faBindingCookie returns the login-binding cookie for this browser: the one
+// it already holds, so logins started side by side (a page and its requests,
+// two tabs) share one value rather than each replacing the other's, or a
+// fresh random value.
+func faBindingCookie(r *http.Request, secure bool) (*http.Cookie, error) {
+	value := ""
+	if c, err := r.Cookie(faBindingCookieName(secure)); err == nil && len(c.Value) == 43 {
+		value = c.Value
+	} else {
+		v, err := faRandToken()
+		if err != nil {
+			return nil, err
+		}
+		value = v
+	}
+	return &http.Cookie{
+		Name:     faBindingCookieName(secure),
+		Value:    value,
+		Path:     "/",
+		MaxAge:   int(faStateTTL / time.Second),
+		HttpOnly: true,
+		Secure:   secure,
+		// Lax is sent on the top-level navigation from the IdP back to the
+		// callback, which is the one request that reads it.
+		SameSite: http.SameSiteLaxMode,
+	}, nil
 }
 
 func faStateKey(id string) string { return "fa:state:" + id }
@@ -224,7 +309,13 @@ func ForwardAuthCallbackURI(host string) string {
 // Note: this performs two writes (insert + flag/host) without a wrapping
 // transaction — a partial failure leaves a non-forward-auth client that the
 // admin can delete and recreate. Pass a tx-backed Querier if atomicity matters.
+// host is stored in its canonical form; one that is not a DNS name fails with
+// ErrInvalidForwardAuthHost before anything is written.
 func RegisterForwardAuthApp(ctx context.Context, q db.Querier, clientID, host, displayName string) (db.OidcClient, error) {
+	host, ok := CanonicalForwardAuthHost(host)
+	if !ok {
+		return db.OidcClient{}, ErrInvalidForwardAuthHost
+	}
 	params, _, err := BuildClientParams(ClientOptions{
 		ClientID:               clientID,
 		DisplayName:            displayName,
@@ -323,12 +414,18 @@ func forwardAuthReturnURL(host, uri string) (string, bool) {
 // is not a registered forward-auth app.
 func (p *Provider) HandleForwardAuthVerify(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	host := r.Header.Get("X-Forwarded-Host")
+	// Every spelling of a name the proxy may forward (case, trailing dot,
+	// port) reaches the one application stored under its canonical form.
+	host, hostOK := forwardAuthRequestHost(r.Header.Get("X-Forwarded-Host"))
 	proto := r.Header.Get("X-Forwarded-Proto")
 	if proto == "" {
 		proto = "https"
 	}
-	client, err := p.queries.GetForwardAuthClientByHost(ctx, pgtype.Text{String: host, Valid: host != ""})
+	if !hostOK {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	client, err := p.queries.GetForwardAuthClientByHost(ctx, pgtype.Text{String: host, Valid: true})
 	if err != nil || client.Disabled {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -348,58 +445,8 @@ func (p *Provider) HandleForwardAuthVerify(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if c, cerr := r.Cookie(faCookieName(secure)); cerr == nil {
-		if sess := loadFASession(ctx, p.kv, c.Value); sess != nil && sess.ClientID == client.ClientID {
-			decision, accessErr := p.evaluateOIDCAccess(ctx, sess.AccountID, client.ClientID)
-			denyReason := "access_evaluation_failed"
-			if accessErr == nil && decision.Allowed {
-				if acct, accountErr := p.queries.GetAccountByID(ctx, sess.AccountID); accountErr == nil && !acct.Disabled {
-					if p.maintenanceDenies(ctx, acct) {
-						http.Error(w, "service under maintenance", http.StatusServiceUnavailable)
-						return
-					}
-					remoteUser, principalErr := resolvePrincipal(ctx, p.queries, acct, forwardAuthPrincipalSource(client.PrincipalSource))
-					if principalErr != nil {
-						acctID := acct.ID
-						audit.RecordOrLog(ctx, p.audit, audit.Record{
-							AccountID: &acctID, Factor: audit.FactorOIDCClient, Event: audit.EventAccessDenied,
-							Detail: map[string]any{"reason": "principal_unavailable", "client_id": client.ClientID, "principal_kind": "session", "principal_source": forwardAuthPrincipalSource(client.PrincipalSource)},
-						})
-						http.Error(w, "forbidden", http.StatusForbidden)
-						return
-					}
-					renewed, err := renewFASession(ctx, p.kv, c.Value, sess, p.cfg.ForwardAuth.SessionTTL)
-					if err != nil {
-						// No successful authorization response or cookie if renewal
-						// raced with deletion, expiry, or an unavailable store.
-						http.Error(w, "session unavailable", http.StatusServiceUnavailable)
-						return
-					}
-					if renewed {
-						http.SetCookie(w, faCookie(secure, c.Value))
-					}
-					writeIdentityHeaders(w, remoteUser, acct.DisplayName, p.accountEmail(ctx, acct.ID), decision.ExposedGroupSlugs())
-					w.WriteHeader(http.StatusOK)
-					return
-				}
-				denyReason = "account_unavailable"
-			} else if accessErr == nil {
-				denyReason = appAccessAuditReason(decision.Source)
-			}
-			// Session was valid but policy or account state denied access.
-			// Emit before falling through to the 302 login redirect.
-			acctID := sess.AccountID
-			audit.RecordOrLog(ctx, p.audit, audit.Record{
-				AccountID: &acctID,
-				Factor:    audit.FactorOIDCClient,
-				Event:     audit.EventAccessDenied,
-				Detail: map[string]any{
-					"reason":         denyReason,
-					"client_id":      client.ClientID,
-					"principal_kind": "session",
-				},
-			})
-		}
+	if p.verifyForwardAuthCookie(w, r, client, host, secure) {
+		return
 	}
 
 	original, ok := forwardAuthReturnURL(host, r.Header.Get("X-Forwarded-Uri"))
@@ -414,9 +461,17 @@ func (p *Provider) HandleForwardAuthVerify(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	binding, berr := faBindingCookie(r, secure)
+	if berr != nil {
+		requestID := weberr.RequestIDFromContext(ctx)
+		slog.Warn("forward-auth: login binding generation failed", "request_id", requestID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
 	stateID, serr := mintFAState(ctx, p.kv, faState{
 		OriginalURL: original, ClientID: client.ClientID, Verifier: verifier,
-	}, 5*time.Minute)
+		BrowserHash: faBindingHash(binding.Value), BindingSecure: secure,
+	}, faStateTTL)
 	if serr != nil {
 		requestID := weberr.RequestIDFromContext(ctx)
 		slog.Warn("forward-auth: state mint failed", "request_id", requestID)
@@ -432,7 +487,107 @@ func (p *Provider) HandleForwardAuthVerify(w http.ResponseWriter, r *http.Reques
 	q.Set("code_challenge", pkceChallengeS256(verifier))
 	q.Set("code_challenge_method", "S256")
 	q.Set("state", stateID)
+	// Traefik passes a non-2xx answer's headers, this cookie included, to the
+	// browser along with the redirect.
+	http.SetCookie(w, binding)
 	http.Redirect(w, r, p.cfg.OIDC.Issuer+"/oauth/authorize?"+q.Encode(), http.StatusFound)
+}
+
+// verifyForwardAuthCookie answers verify from the per-domain session cookie
+// when it holds a session that still stands for this application, and reports
+// whether it wrote a response. false means verify starts a new login.
+func (p *Provider) verifyForwardAuthCookie(w http.ResponseWriter, r *http.Request, client db.GetForwardAuthClientByHostRow, host string, secure bool) bool {
+	ctx := r.Context()
+	c, err := r.Cookie(faCookieName(secure))
+	if err != nil {
+		return false
+	}
+	sess := loadFASession(ctx, p.kv, c.Value)
+	if sess == nil || !sess.mintedFor(client, host) {
+		return false
+	}
+	if live, liveErr := p.signInSessionLive(ctx, sess.SessionID); liveErr != nil {
+		http.Error(w, "session unavailable", http.StatusServiceUnavailable)
+		return true
+	} else if !live {
+		// The sign-in this session came from was revoked: drop it and
+		// start a new login, which needs a live Prohibitorum session.
+		_, _ = p.kv.Pop(ctx, faSessionKey(c.Value))
+		acctID := sess.AccountID
+		audit.RecordOrLog(ctx, p.audit, audit.Record{
+			AccountID: &acctID, Factor: audit.FactorOIDCClient, Event: audit.EventFail,
+			Detail: map[string]any{"reason": "session_revoked", "client_id": client.ClientID, "principal_kind": "session"},
+		})
+		return false
+	}
+	decision, accessErr := p.evaluateOIDCAccess(ctx, sess.AccountID, client.ClientID)
+	denyReason := "access_evaluation_failed"
+	if accessErr == nil && decision.Allowed {
+		if acct, accountErr := p.queries.GetAccountByID(ctx, sess.AccountID); accountErr == nil && !acct.Disabled {
+			if p.maintenanceDenies(ctx, acct) {
+				http.Error(w, "service under maintenance", http.StatusServiceUnavailable)
+				return true
+			}
+			remoteUser, principalErr := resolvePrincipal(ctx, p.queries, acct, forwardAuthPrincipalSource(client.PrincipalSource))
+			if principalErr != nil {
+				acctID := acct.ID
+				audit.RecordOrLog(ctx, p.audit, audit.Record{
+					AccountID: &acctID, Factor: audit.FactorOIDCClient, Event: audit.EventAccessDenied,
+					Detail: map[string]any{"reason": "principal_unavailable", "client_id": client.ClientID, "principal_kind": "session", "principal_source": forwardAuthPrincipalSource(client.PrincipalSource)},
+				})
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return true
+			}
+			renewed, err := renewFASession(ctx, p.kv, c.Value, sess, p.cfg.ForwardAuth.SessionTTL)
+			if err != nil {
+				// No successful authorization response or cookie if renewal
+				// raced with deletion, expiry, or an unavailable store.
+				http.Error(w, "session unavailable", http.StatusServiceUnavailable)
+				return true
+			}
+			if renewed {
+				http.SetCookie(w, faCookie(secure, c.Value))
+			}
+			writeIdentityHeaders(w, remoteUser, acct.DisplayName, p.accountEmail(ctx, acct.ID), decision.ExposedGroupSlugs())
+			w.WriteHeader(http.StatusOK)
+			return true
+		}
+		denyReason = "account_unavailable"
+	} else if accessErr == nil {
+		denyReason = appAccessAuditReason(decision.Source)
+	}
+	// Session was valid but policy or account state denied access.
+	// Emit before falling through to the 302 login redirect.
+	acctID := sess.AccountID
+	audit.RecordOrLog(ctx, p.audit, audit.Record{
+		AccountID: &acctID,
+		Factor:    audit.FactorOIDCClient,
+		Event:     audit.EventAccessDenied,
+		Detail: map[string]any{
+			"reason":         denyReason,
+			"client_id":      client.ClientID,
+			"principal_kind": "session",
+		},
+	})
+	return false
+}
+
+// signInSessionLive reports whether the Prohibitorum session sessionID has not
+// been revoked. A session that merely expired still counts: what was minted
+// from it lives out its own lifetime, but a sign-out or a revocation ends it.
+// The row is the record every revocation stamps, read by its key.
+func (p *Provider) signInSessionLive(ctx context.Context, sessionID string) (bool, error) {
+	if sessionID == "" {
+		return false, nil
+	}
+	_, err := p.queries.GetSession(ctx, sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // HandleForwardAuthCallback is reached on the protected domain via the
@@ -446,6 +601,17 @@ func (p *Provider) HandleForwardAuthCallback(w http.ResponseWriter, r *http.Requ
 	stateID := r.URL.Query().Get("state")
 
 	st := popFAState(ctx, p.kv, stateID)
+	if st != nil && !faStateFromThisBrowser(r, st) {
+		// The state is spent either way: a link that reached another browser
+		// must not stay usable for a second try.
+		audit.RecordOrLog(ctx, p.audit, audit.Record{
+			Factor: audit.FactorOIDCClient,
+			Event:  audit.EventFail,
+			Detail: map[string]any{"reason": "browser_mismatch", "client_id": st.ClientID},
+		})
+		p.redirectToErrorPage(w, r, errCodeServerError)
+		return
+	}
 	if st == nil || code == "" {
 		audit.RecordOrLog(ctx, p.audit, audit.Record{
 			Factor: audit.FactorOIDCClient,
@@ -489,7 +655,17 @@ func (p *Provider) HandleForwardAuthCallback(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	tok, mErr := mintFASession(ctx, p.kv, faSession{AccountID: ac.AccountID, ClientID: ac.ClientID}, p.cfg.ForwardAuth.SessionTTL)
+	// Bind the session to the application instance the login was for, read
+	// now: one deleted since verify redirected has no session to mint.
+	client, cErr := p.queries.GetForwardAuthClientByHost(ctx, pgtype.Text{String: hostOf(r), Valid: true})
+	if cErr != nil || client.Disabled || client.ClientID != ac.ClientID || ac.SessionID == "" {
+		p.redirectToErrorPage(w, r, errCodeServerError)
+		return
+	}
+	tok, mErr := mintFASession(ctx, p.kv, faSession{
+		AccountID: ac.AccountID, ClientID: ac.ClientID, SessionID: ac.SessionID,
+		ClientCreatedAt: faClientInstance(client), Host: hostOf(r),
+	}, p.cfg.ForwardAuth.SessionTTL)
 	if mErr != nil {
 		p.redirectToErrorPage(w, r, errCodeServerError)
 		return
@@ -506,6 +682,19 @@ func (p *Provider) HandleForwardAuthCallback(w http.ResponseWriter, r *http.Requ
 		target = "https://" + hostOf(r) + "/"
 	}
 	http.Redirect(w, r, target, http.StatusFound)
+}
+
+// faStateFromThisBrowser reports whether the callback request carries the
+// login-binding cookie whose digest the state recorded, under the name verify
+// gave it. The callback is always https (ForwardAuthCallbackURI) while verify
+// named the cookie by the scheme the proxy reported, so the state says which.
+func faStateFromThisBrowser(r *http.Request, st *faState) bool {
+	if st.BrowserHash == "" {
+		return false
+	}
+	c, err := r.Cookie(faBindingCookieName(st.BindingSecure))
+	return err == nil && c.Value != "" &&
+		subtle.ConstantTimeCompare([]byte(faBindingHash(c.Value)), []byte(st.BrowserHash)) == 1
 }
 
 // faClearCookie returns a forward-auth cookie set to expire immediately,
@@ -567,8 +756,8 @@ func faSignOutFromAppPage(r *http.Request) bool {
 // ValidatedForwardAuthReturnURL parses rd and returns it only when its host is a
 // registered AND enabled forward-auth host — a fail-closed open-redirect guard
 // mirroring the verify host check (which rejects both unregistered and disabled
-// hosts). Returns ("", false) otherwise. The host is matched on the full
-// authority (host[:port]) to mirror verify's X-Forwarded-Host match.
+// hosts). Returns ("", false) otherwise. The host is matched in its canonical
+// form, as verify matches X-Forwarded-Host.
 func ValidatedForwardAuthReturnURL(ctx context.Context, q db.Querier, rd string) (string, bool) {
 	if rd == "" {
 		return "", false
@@ -577,7 +766,11 @@ func ValidatedForwardAuthReturnURL(ctx context.Context, q db.Querier, rd string)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return "", false
 	}
-	client, err := q.GetForwardAuthClientByHost(ctx, pgtype.Text{String: u.Host, Valid: true})
+	host, ok := forwardAuthRequestHost(u.Host)
+	if !ok {
+		return "", false
+	}
+	client, err := q.GetForwardAuthClientByHost(ctx, pgtype.Text{String: host, Valid: true})
 	if err != nil || client.Disabled {
 		return "", false
 	}
@@ -596,13 +789,16 @@ func schemeOf(r *http.Request) string {
 	return "http"
 }
 
-// hostOf returns the request host, preferring the X-Forwarded-Host header
-// (set by Traefik) over r.Host.
+// hostOf returns the request's canonical host, preferring the X-Forwarded-Host
+// header (set by Traefik) over r.Host; "" when it is not a DNS name, which no
+// registered callback address or return address matches.
 func hostOf(r *http.Request) string {
-	if h := r.Header.Get("X-Forwarded-Host"); h != "" {
-		return h
+	raw := r.Header.Get("X-Forwarded-Host")
+	if raw == "" {
+		raw = r.Host
 	}
-	return r.Host
+	host, _ := forwardAuthRequestHost(raw)
+	return host
 }
 
 // accountEmail returns the account's primary address, "" when none. The

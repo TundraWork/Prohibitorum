@@ -6,6 +6,7 @@ import { Button } from "@/components/custom/Button";
 import { CopyStatus } from "@/components/custom/CopyableValue";
 import { inlineLinkClass } from "@/components/custom/inline-link";
 import { Section, useSectionPanel } from "@/components/custom/Section";
+import { SurfaceAlert } from "@/components/custom/SurfaceAlert";
 import { useCopyValue } from "@/components/custom/use-copy-value";
 import { FramePanel } from "@/components/ui/frame";
 import { forwardAuthSnippet } from "@/pages/admin/forward-auth-apps/forward-auth-snippet";
@@ -44,6 +45,10 @@ const manualUrl =
  * than on a spot inside it; its name does not change when it has copied, and it
  * shares its feedback with every other copy button on the console.
  *
+ * A saved host that is not a hostname gets no snippet (see
+ * `forwardAuthSnippet`); the section says why in place of the block and offers
+ * nothing to copy.
+ *
  * nginx is deliberately not offered: its `auth_request` cannot pass a `302`
  * back to the browser, and the verify endpoint answers an unauthenticated
  * request with exactly that. The manual says so; a second tab here would only
@@ -56,10 +61,6 @@ export function ForwardAuthProxySection({ app }: { app: ForwardAuthApp }) {
     baseUrl: window.location.origin,
     host: app.forwardAuthHost,
   });
-  // The panel is the code surface. Below `sm` a long line wraps under its own
-  // text (a hanging indent) so none runs off the edge unseen; from `sm` up it
-  // keeps its length and the block scrolls.
-  const lines = snippet.split("\n");
 
   return (
     <Section
@@ -84,25 +85,47 @@ export function ForwardAuthProxySection({ app }: { app: ForwardAuthApp }) {
         </Trans>
       }
       action={
-        <Button
-          variant="outline"
-          aria-label={t({
-            id: "admin.forward-auth-apps.traefik.copy-label",
-            message: "Copy the Traefik configuration",
-          })}
-          onClick={() => copy(snippet)}
-        >
-          {state === "copied" ? (
-            <CheckIcon aria-hidden="true" className="text-success" />
-          ) : (
-            <CopyIcon aria-hidden="true" />
-          )}
-          <Trans id="admin.forward-auth-apps.traefik.copy">Copy</Trans>
-        </Button>
+        snippet !== null && (
+          <Button
+            variant="outline"
+            aria-label={t({
+              id: "admin.forward-auth-apps.traefik.copy-label",
+              message: "Copy the Traefik configuration",
+            })}
+            onClick={() => copy(snippet)}
+          >
+            {state === "copied" ? (
+              <CheckIcon aria-hidden="true" className="text-success" />
+            ) : (
+              <CopyIcon aria-hidden="true" />
+            )}
+            <Trans id="admin.forward-auth-apps.traefik.copy">Copy</Trans>
+          </Button>
+        )
       }
     >
-      <SnippetPanel lines={lines} />
-      <CopyStatus state={state} />
+      {snippet === null ? (
+        <SurfaceAlert status="warning">
+          <SurfaceAlert.Indicator />
+          <SurfaceAlert.Content>
+            <SurfaceAlert.Title>
+              <Trans id="admin.forward-auth-apps.traefik.invalid-host">
+                The saved hostname is not valid, so no configuration can be
+                generated. The configuration will be shown here once a valid
+                hostname is saved in the Service section.
+              </Trans>
+            </SurfaceAlert.Title>
+          </SurfaceAlert.Content>
+        </SurfaceAlert>
+      ) : (
+        <>
+          {/* The panel is the code surface. Below `sm` a long line wraps under
+              its own text (a hanging indent) so none runs off the edge unseen;
+              from `sm` up it keeps its length and the block scrolls. */}
+          <SnippetPanel lines={snippet.split("\n")} />
+          <CopyStatus state={state} />
+        </>
+      )}
     </Section>
   );
 }

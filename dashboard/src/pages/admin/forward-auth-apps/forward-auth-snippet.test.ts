@@ -23,7 +23,12 @@ const manual = readFileSync(
 const origin = "https://auth.example.com";
 const host = "app.acme.io";
 
-const snippet = () => forwardAuthSnippet({ baseUrl: origin, host });
+/** The snippet for the registered host, which is a hostname and so has one. */
+function snippet(): string {
+  const block = forwardAuthSnippet({ baseUrl: origin, host });
+  if (block === null) throw new Error(`no snippet for ${host}`);
+  return block;
+}
 
 /**
  * One fenced YAML block from the manual, from its first line to the closing
@@ -145,5 +150,18 @@ describe("forward-auth snippet", () => {
     expect(manual).toContain("forwardedHeaders");
     expect(manual).toContain("trustedIPs");
     expect(snippet()).not.toContain("trustedIPs");
+  });
+
+  it("writes nothing for a host that is not a hostname", () => {
+    // The host goes into a Traefik rule and YAML keys unescaped; a backtick or
+    // a line break would add a route of its own.
+    for (const bad of [
+      "x.example.com`) || Host(`other.example.com",
+      "x.example.com\n    evil:",
+      "X.example.com",
+      "x.example.com:443",
+    ]) {
+      expect(forwardAuthSnippet({ baseUrl: origin, host: bad })).toBeNull();
+    }
   });
 });

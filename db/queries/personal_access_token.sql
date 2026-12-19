@@ -64,3 +64,8 @@ SELECT * FROM personal_access_token
 WHERE id = $1
   AND revoked_at IS NULL
   AND (expires_at IS NULL OR expires_at > now());
+
+-- name: RevokeAllPATsForAccount :execrows
+UPDATE personal_access_token
+SET revoked_at = now()
+WHERE account_id = $1 AND revoked_at IS NULL;

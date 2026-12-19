@@ -215,8 +215,8 @@ func (h *multiHarness) hint(t *testing.T, accountID int32, sid string) string {
 	t.Helper()
 	claims := map[string]any{
 		"iss": testIssuer, "sub": "subject", "aud": "rp-1",
-		internalAccountIDClaim: accountID,
-		"exp":                  time.Now().Add(-time.Hour).Unix(),
+		legacyAccountIDClaim: accountID,
+		"exp":                time.Now().Add(-time.Hour).Unix(),
 	}
 	if sid != "" {
 		claims["sid"] = sid
@@ -597,4 +597,8 @@ func TestRequireIdentityAccount(t *testing.T) {
 	if got := loadTicket(h.requireIdentity(t, v), alice); !got.Mismatch || got.LoginHint != "dave" {
 		t.Fatalf("mismatch ticket = %+v", got)
 	}
+}
+
+func (*multiQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
 }

@@ -382,8 +382,8 @@ func (h *patHarness) hint(t *testing.T, accountID int32) string {
 	t.Helper()
 	token, err := h.p.signJWT(context.Background(), map[string]any{
 		"iss": testIssuer, "sub": "subject", "aud": "rp-1",
-		internalAccountIDClaim: accountID,
-		"exp":                  time.Now().Add(-time.Hour).Unix(),
+		legacyAccountIDClaim: accountID,
+		"exp":                time.Now().Add(-time.Hour).Unix(),
 	}, "JWT")
 	if err != nil {
 		t.Fatal(err)

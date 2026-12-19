@@ -114,6 +114,21 @@ func (q *Queries) RevokeAllSessionsByAccount(ctx context.Context, accountID int3
 	return err
 }
 
+const revokeOtherSessionsByAccount = `-- name: RevokeOtherSessionsByAccount :exec
+UPDATE session SET revoked_at = now()
+WHERE account_id = $1 AND id <> $2 AND revoked_at IS NULL
+`
+
+type RevokeOtherSessionsByAccountParams struct {
+	AccountID int32  `json:"accountId"`
+	ID        string `json:"id"`
+}
+
+func (q *Queries) RevokeOtherSessionsByAccount(ctx context.Context, arg RevokeOtherSessionsByAccountParams) error {
+	_, err := q.db.Exec(ctx, revokeOtherSessionsByAccount, arg.AccountID, arg.ID)
+	return err
+}
+
 const revokeSession = `-- name: RevokeSession :exec
 UPDATE session SET revoked_at = now() WHERE id = $1
 `

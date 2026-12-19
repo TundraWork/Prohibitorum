@@ -62,6 +62,8 @@ func TestKnownValidationFailuresHaveDistinctCodes(t *testing.T) {
 		{"invalid_username", authn.ErrInvalidUsername(), "invalid_username"},
 		{"invalid_display_name", authn.ErrInvalidDisplayName(), "invalid_display_name"},
 		{"invalid_nickname", authn.ErrInvalidNickname(), "invalid_nickname"},
+		{"invalid_forward_auth_host", authn.ErrInvalidForwardAuthHost(), "invalid_forward_auth_host"},
+		{"forward_auth_host_taken", authn.ErrForwardAuthHostTaken(), "forward_auth_host_taken"},
 		{"invalid_role", authn.ErrInvalidRole(), "invalid_role"},
 		{"username_immutable", authn.ErrUsernameImmutable(), "username_immutable"},
 		{"username_taken", authn.ErrUsernameTaken(), "username_taken"},

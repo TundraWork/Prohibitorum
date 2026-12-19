@@ -1184,6 +1184,11 @@ msgid "admin.saml-apps.mapping.name.duplicate"
 msgstr "Another attribute already uses this name."
 
 #. js-lingui-explicit-id
+#: src/api/errors.ts
+msgid "error.forward_auth_host_taken"
+msgstr "Another forward-auth application already uses this hostname."
+
+#. js-lingui-explicit-id
 #: src/pages/admin/settings/NetworkPanel.tsx
 msgid "settings.network.strategy.header"
 msgstr "Another header"
@@ -3761,6 +3766,21 @@ msgstr "Encryption certificate"
 
 #. js-lingui-explicit-id
 #: src/pages/devices/DeviceSessionList.tsx
+msgid "devices.sessions.end_others"
+msgstr "End all other sessions"
+
+#. js-lingui-explicit-id
+#: src/pages/devices/DeviceSessionList.tsx
+msgid "devices.sessions.end_others.title"
+msgstr "End all other sessions?"
+
+#. js-lingui-explicit-id
+#: src/pages/devices/DeviceSessionList.tsx
+msgid "devices.sessions.end_others.action"
+msgstr "End other sessions"
+
+#. js-lingui-explicit-id
+#: src/pages/devices/DeviceSessionList.tsx
 msgid "devices.sessions.revoke.action"
 msgstr "End session"
 
@@ -4130,6 +4150,11 @@ msgstr "Every application you can use"
 #: src/pages/admin/groups/explain-labels.ts
 msgid "admin.group.explain.all"
 msgstr "Every condition below applies"
+
+#. js-lingui-explicit-id
+#: src/pages/devices/DeviceSessionList.tsx
+msgid "devices.sessions.end_others.body"
+msgstr "Every device except this one is signed out immediately. Anything in progress on them stops."
 
 #. js-lingui-explicit-id
 #: src/pages/admin/identity-providers/ProviderClaimsSection.tsx
@@ -6499,6 +6524,11 @@ msgstr "Other accounts"
 #: src/pages/profile/AvatarPanel.tsx
 msgid "profile.avatar.description"
 msgstr "Other people and the applications you authorize can see the picture you set."
+
+#. js-lingui-explicit-id
+#: src/api/success-messages.ts
+msgid "success.sessions.others_ended"
+msgstr "Other sessions ended"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/identity-providers/provider-options.ts
@@ -9198,7 +9228,7 @@ msgstr "That application no longer exists."
 #. js-lingui-explicit-id
 #: src/api/errors.ts
 msgid "error.oidc_client_already_exists"
-msgstr "That Client ID or host name is already in use."
+msgstr "That Client ID is already in use."
 
 #. js-lingui-explicit-id
 #: src/pages/admin/groups/rule-labels.ts
@@ -9874,6 +9904,11 @@ msgstr "The return address the app specified is not registered with {instance}."
 #: src/pages/admin/saml-applications/AdminSamlApplications.tsx
 msgid "admin.saml-apps.error"
 msgstr "The SAML applications could not be loaded."
+
+#. js-lingui-explicit-id
+#: src/pages/admin/forward-auth-apps/ForwardAuthProxySection.tsx
+msgid "admin.forward-auth-apps.traefik.invalid-host"
+msgstr "The saved hostname is not valid, so no configuration can be generated. The configuration will be shown here once a valid hostname is saved in the Service section."
 
 #. js-lingui-explicit-id
 #: src/pages/admin/identity-providers/ProviderCredentialsSection.tsx
@@ -10987,6 +11022,11 @@ msgstr "Use a host name, not an IP address."
 #. js-lingui-explicit-id
 #: src/pages/admin/forward-auth-apps/forward-auth-validation.ts
 msgid "admin.forward-auth-apps.host.invalid"
+msgstr "Use a lowercase hostname with no scheme and no port, such as app.example.com."
+
+#. js-lingui-explicit-id
+#: src/api/errors.ts
+msgid "error.invalid_forward_auth_host"
 msgstr "Use a lowercase hostname with no scheme and no port, such as app.example.com."
 
 #. js-lingui-explicit-id

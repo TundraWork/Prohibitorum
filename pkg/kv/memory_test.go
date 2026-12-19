@@ -397,3 +397,47 @@ func TestMemoryStoreFencedCompareAndSwapRequiresCurrentLease(t *testing.T) {
 		t.Fatalf("owned swap = (%v, %v)", swapped, err)
 	}
 }
+
+// TestMemoryScanEntriesSeesEveryKeyUnderConcurrentAccess guards the session
+// revocation scan (PHB-260): a key that exists for the whole scan must be
+// returned even while other requests read, write and delete keys. ttlcache's
+// Range walks a live LRU list and moves read items behind its cursor, so a
+// scan built on it skipped keys under load.
+func TestMemoryScanEntriesSeesEveryKeyUnderConcurrentAccess(t *testing.T) {
+	m := NewMemoryStore()
+	defer m.Close()
+	ctx := context.Background()
+	const n = 500
+	for i := range n {
+		_ = m.SetEx(ctx, fmt.Sprintf("session:7:%04d", i), "v", time.Hour)
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for w := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; ; j++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				_, _ = m.Get(ctx, fmt.Sprintf("session:7:%04d", (j*7+w)%n))
+				churn := fmt.Sprintf("churn:%d:%d", w, j%16)
+				_ = m.SetEx(ctx, churn, "x", time.Hour)
+				_ = m.Del(ctx, churn)
+			}
+		}()
+	}
+	defer func() { close(stop); wg.Wait() }()
+	for round := range 200 {
+		res, err := m.ScanEntries(ctx, "session:7:*", 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Entries) != n {
+			t.Fatalf("round %d: scan returned %d of %d keys", round, len(res.Entries), n)
+		}
+	}
+}

@@ -109,7 +109,7 @@ SELECT EXISTS (SELECT 1 FROM revoked_jti WHERE jti = $1);
 DELETE FROM revoked_jti WHERE expires_at < now();
 
 -- name: GetForwardAuthClientByHost :one
-SELECT client_id, display_name, access_restricted, disabled, principal_source
+SELECT client_id, display_name, access_restricted, disabled, principal_source, created_at
 FROM oidc_client
 WHERE forward_auth_enabled = true AND forward_auth_host = $1;
 

@@ -119,17 +119,18 @@ func (q *Queries) GetForwardAuthAppByID(ctx context.Context, clientID string) (G
 }
 
 const getForwardAuthClientByHost = `-- name: GetForwardAuthClientByHost :one
-SELECT client_id, display_name, access_restricted, disabled, principal_source
+SELECT client_id, display_name, access_restricted, disabled, principal_source, created_at
 FROM oidc_client
 WHERE forward_auth_enabled = true AND forward_auth_host = $1
 `
 
 type GetForwardAuthClientByHostRow struct {
-	ClientID         string `json:"clientId"`
-	DisplayName      string `json:"displayName"`
-	AccessRestricted bool   `json:"accessRestricted"`
-	Disabled         bool   `json:"disabled"`
-	PrincipalSource  string `json:"principalSource"`
+	ClientID         string             `json:"clientId"`
+	DisplayName      string             `json:"displayName"`
+	AccessRestricted bool               `json:"accessRestricted"`
+	Disabled         bool               `json:"disabled"`
+	PrincipalSource  string             `json:"principalSource"`
+	CreatedAt        pgtype.Timestamptz `json:"createdAt"`
 }
 
 func (q *Queries) GetForwardAuthClientByHost(ctx context.Context, forwardAuthHost pgtype.Text) (GetForwardAuthClientByHostRow, error) {
@@ -141,6 +142,7 @@ func (q *Queries) GetForwardAuthClientByHost(ctx context.Context, forwardAuthHos
 		&i.AccessRestricted,
 		&i.Disabled,
 		&i.PrincipalSource,
+		&i.CreatedAt,
 	)
 	return i, err
 }

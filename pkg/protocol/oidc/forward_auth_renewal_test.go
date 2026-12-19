@@ -3,6 +3,7 @@ package oidc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,9 +24,11 @@ func TestForwardAuthVerify_SlidingRenewal(t *testing.T) {
 			ctx := context.Background()
 			q := &fakeFAQueries{faClient: db.GetForwardAuthClientByHostRow{ClientID: "svc"}, authorized: true, acct: db.Account{ID: 42, Username: "alice"}}
 			p, store := newFAProvider(q)
-			// Legacy JSON with different whitespace must still be conditionally renewed.
-			const token = "legacy-session"
-			const raw = "{ \"client_id\": \"svc\", \"account_id\": 42 }"
+			// Stored JSON with different whitespace must still be conditionally
+			// renewed: the CAS compares the stored bytes, not a re-encoding.
+			const token = "spaced-session"
+			raw := fmt.Sprintf("{ \"client_id\": \"svc\", \"account_id\": 42, \"session_id\": %q, \"client_created_at\": %d, \"host\": \"app.acme.io\" }",
+				liveSessionID, faClientInstance(db.GetForwardAuthClientByHostRow{}))
 			for i := 0; i < 2; i++ {
 				if err := store.SetEx(ctx, faSessionKey(token), raw, 10*time.Minute); err != nil {
 					t.Fatal(err)
@@ -83,7 +86,7 @@ func TestForwardAuthVerify_DeniedRequestsDoNotRenew(t *testing.T) {
 				q.patErr = pgx.ErrNoRows
 				want = http.StatusUnauthorized
 			}
-			token, err := mintFASession(ctx, store, faSession{AccountID: 42, ClientID: client}, 10*time.Minute)
+			token, err := mintFASession(ctx, store, liveFASession(42, client), 10*time.Minute)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -98,8 +101,10 @@ func TestForwardAuthVerify_DeniedRequestsDoNotRenew(t *testing.T) {
 			}
 			rec := httptest.NewRecorder()
 			p.HandleForwardAuthVerify(rec, req)
-			if rec.Code != want || len(rec.Result().Cookies()) != 0 {
-				t.Fatalf("status=%d want=%d cookies=%d", rec.Code, want, len(rec.Result().Cookies()))
+			// A refused request may start a login (and set its binding
+			// cookie) but never re-sets the session cookie.
+			if rec.Code != want || hasFACookie(rec, true) != "" {
+				t.Fatalf("status=%d want=%d session cookie=%q", rec.Code, want, hasFACookie(rec, true))
 			}
 			ttl, err := store.TTL(ctx, faSessionKey(token))
 			if err != nil || ttl > 600 {
@@ -131,7 +136,7 @@ func TestForwardAuthVerify_RenewalCannotResurrectSession(t *testing.T) {
 			ctx := context.Background()
 			q := &fakeFAQueries{faClient: db.GetForwardAuthClientByHostRow{ClientID: "svc"}, authorized: true, acct: db.Account{ID: 42, Username: "alice"}}
 			p, store := newFAProvider(q)
-			token, err := mintFASession(ctx, store, faSession{AccountID: 42, ClientID: "svc"}, time.Minute)
+			token, err := mintFASession(ctx, store, liveFASession(42, "svc"), time.Minute)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -173,7 +178,7 @@ func TestForwardAuthVerify_RenewalCannotResurrectSession(t *testing.T) {
 func TestForwardAuth_ConcurrentRenewalAndSignOut(t *testing.T) {
 	ctx := context.Background()
 	store := kv.NewMemoryStore()
-	token, err := mintFASession(ctx, store, faSession{AccountID: 42, ClientID: "svc"}, time.Minute)
+	token, err := mintFASession(ctx, store, liveFASession(42, "svc"), time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +211,7 @@ func TestForwardAuth_RedisRenewalIntegration(t *testing.T) {
 	p, _ := newFAProvider(q)
 	p.kv = store
 	p.cfg.ForwardAuth.SessionTTL = 8 * time.Second
-	token, err := mintFASession(ctx, store, faSession{AccountID: 42, ClientID: "svc"}, time.Second)
+	token, err := mintFASession(ctx, store, liveFASession(42, "svc"), time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +237,7 @@ func TestForwardAuth_RedisRenewalIntegration(t *testing.T) {
 		t.Fatalf("after sign-out: status %d", rec.Code)
 	}
 	// CAS against a genuinely expired key must not recreate it.
-	expired, err := mintFASession(ctx, store, faSession{AccountID: 42, ClientID: "svc"}, 100*time.Millisecond)
+	expired, err := mintFASession(ctx, store, liveFASession(42, "svc"), 100*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +261,7 @@ func TestForwardAuth_RedisRenewalIntegration(t *testing.T) {
 func TestForwardAuth_SessionStoredUnderDigest(t *testing.T) {
 	ctx := context.Background()
 	store := kv.NewMemoryStore()
-	token, err := mintFASession(ctx, store, faSession{AccountID: 42, ClientID: "svc"}, time.Minute)
+	token, err := mintFASession(ctx, store, liveFASession(42, "svc"), time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,3 +17,7 @@ ORDER BY created_at DESC;
 -- name: RevokeAllSessionsByAccount :exec
 UPDATE session SET revoked_at = now()
 WHERE account_id = $1 AND revoked_at IS NULL;
+
+-- name: RevokeOtherSessionsByAccount :exec
+UPDATE session SET revoked_at = now()
+WHERE account_id = $1 AND id <> $2 AND revoked_at IS NULL;

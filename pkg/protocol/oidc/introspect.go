@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/credential/password"
 )
 
@@ -73,6 +74,20 @@ func (p *Provider) HandleIntrospect(w http.ResponseWriter, r *http.Request) {
 				p.refuseForMaintenance(w, r, acct, map[string]any{"client_id": client.ClientID, "token_type": "access_token"})
 				return
 			}
+			// A token whose grant no longer stands is inactive here exactly
+			// when userinfo refuses it.
+			access, refusal, standErr := p.accessTokenStands(ctx, acct, client, claims)
+			if refusal != nil {
+				acctID := acct.ID
+				audit.RecordOrLog(ctx, p.audit, audit.Record{
+					AccountID: &acctID, Factor: audit.FactorOIDCClient, Event: refusal.event,
+					Detail: map[string]any{"reason": refusal.reason, "client_id": client.ClientID, "principal_kind": "introspection", "token_type": "access_token"},
+				})
+			}
+			if refusal != nil || standErr != nil {
+				writeIntrospectionInactive(w)
+				return
+			}
 			subject, subjectErr := resolvePrincipal(ctx, p.queries, acct, oidcPrincipalSource(client.PrincipalSource))
 			if subjectErr != nil {
 				writeIntrospectionInactive(w)
@@ -84,8 +99,8 @@ func (p *Provider) HandleIntrospect(w http.ResponseWriter, r *http.Request) {
 				"client_id":  claims["client_id"],
 				"sub":        subject,
 			}
-			if v, ok := claims["scope"].(string); ok {
-				resp["scope"] = strings.Join(allowedGrantScope(strings.Fields(v), client.AllowedScopes), " ")
+			if _, ok := claims["scope"].(string); ok {
+				resp["scope"] = strings.Join(access.scope, " ")
 			}
 			if v, ok := claims["exp"]; ok {
 				resp["exp"] = v
@@ -108,40 +123,39 @@ func (p *Provider) HandleIntrospect(w http.ResponseWriter, r *http.Request) {
 	// require it to be the family's active token (current, or in-window
 	// previous) before reporting active, per RFC 7662 §2.2.
 	//
-	// A family the client may no longer refresh (see grantRefreshToken) is
-	// inactive: the next refresh would revoke it.
+	// A family the next refresh would refuse (familyStands) is inactive. The
+	// lookup is read-only: introspection reports, the refresh revokes.
 	if fam, ok := lookupRefresh(ctx, p.kv, token); ok && fam.ClientID == client.ClientID && fam.isActiveToken(token, time.Now()) {
-		scope := allowedGrantScope(fam.Scope, client.AllowedScopes)
-		if !refreshableScope(scope) {
+		if acct, err := p.queries.GetAccountByID(ctx, fam.AccountID); err == nil && !acct.Disabled && p.maintenanceDenies(ctx, acct) {
+			p.refuseForMaintenance(w, r, acct, map[string]any{"client_id": client.ClientID, "token_type": "refresh_token"})
+			return
+		}
+		standing, refusal, err := p.familyStands(ctx, fam, client)
+		if refusal != nil {
+			acctID := fam.AccountID
+			audit.RecordOrLog(ctx, p.audit, audit.Record{
+				AccountID: &acctID, Factor: audit.FactorOIDCClient, Event: refusal.event,
+				Detail: map[string]any{"reason": refusal.reason, "client_id": client.ClientID, "principal_kind": "introspection", "token_type": "refresh_token"},
+			})
+		}
+		if refusal != nil || err != nil {
 			writeIntrospectionInactive(w)
 			return
 		}
-		resp := map[string]any{
-			"active":     true,
-			"token_type": "refresh_token",
-			"client_id":  fam.ClientID,
-			"scope":      strings.Join(scope, " "),
-		}
-		// sub is optional for refresh tokens; include it when the account
-		// resolves cheaply.
-		if acct, err := p.queries.GetAccountByID(ctx, fam.AccountID); err == nil && !acct.Disabled {
-			if p.maintenanceDenies(ctx, acct) {
-				p.refuseForMaintenance(w, r, acct, map[string]any{"client_id": client.ClientID, "token_type": "refresh_token"})
-				return
-			}
-			if subject, subjectErr := resolvePrincipal(ctx, p.queries, acct, oidcPrincipalSource(client.PrincipalSource)); subjectErr == nil {
-				resp["sub"] = subject
-			} else {
-				writeIntrospectionInactive(w)
-				return
-			}
-		} else {
+		subject, subjectErr := resolvePrincipal(ctx, p.queries, standing.acct, oidcPrincipalSource(client.PrincipalSource))
+		if subjectErr != nil {
 			writeIntrospectionInactive(w)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(resp)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"active":     true,
+			"token_type": "refresh_token",
+			"client_id":  fam.ClientID,
+			"scope":      strings.Join(standing.scope, " "),
+			"sub":        subject,
+		})
 		return
 	}
 

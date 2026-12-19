@@ -1711,3 +1711,7 @@ func TestDeletedIdentityProviderSkipsQueryWithoutIdentityScope(t *testing.T) {
 		t.Fatalf("deletedIdentityProvider = %q, %v; want \"\", nil", got, err)
 	}
 }
+
+func (noopSessionQueriesStub) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
+}

@@ -117,8 +117,7 @@ func (p *Provider) HandleUserinfo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sub, _ := claims["sub"].(string)
-	_, hasAccountID := internalAccountID(claims)
-	if !hasAccountID && sub == "" {
+	if !namesAccount(claims) && sub == "" {
 		writeBearerError(w, r, http.StatusUnauthorized, "invalid access token")
 		return
 	}
@@ -147,7 +146,8 @@ func (p *Provider) HandleUserinfo(w http.ResponseWriter, r *http.Request) {
 		writeBearerError(w, r, http.StatusUnauthorized, "invalid access token")
 		return
 	}
-	client, err := p.queries.GetOIDCClientAny(ctx, clientID)
+	// A disabled client's tokens read nothing, as its other endpoints do.
+	client, err := p.queries.GetOIDCClient(ctx, clientID)
 	if err != nil || client.ForwardAuthEnabled {
 		writeBearerError(w, r, http.StatusUnauthorized, "invalid access token")
 		return
@@ -156,21 +156,21 @@ func (p *Provider) HandleUserinfo(w http.ResponseWriter, r *http.Request) {
 		p.refuseForMaintenance(w, r, acct, map[string]any{"client_id": clientID, "principal_kind": "access_token"})
 		return
 	}
-	decision, accessErr := p.evaluateOIDCAccess(ctx, acct.ID, clientID)
-	if accessErr != nil {
+	access, refusal, standErr := p.accessTokenStands(ctx, acct, client, claims)
+	if standErr != nil {
 		requestID := weberr.RequestIDFromContext(ctx)
-		slog.Warn("oidc userinfo: internal failure evaluating app access", "request_id", requestID, "error_type", "internal")
+		slog.Warn("oidc userinfo: internal failure re-checking the grant", "request_id", requestID, "error_type", "internal")
 		writeOIDCError(w, r, http.StatusInternalServerError, errCodeServerError, "internal error")
 		return
 	}
-	if !decision.Allowed {
+	if refusal != nil {
 		acctID := acct.ID
 		audit.RecordOrLog(ctx, p.audit, audit.Record{
 			AccountID: &acctID,
 			Factor:    audit.FactorOIDCClient,
-			Event:     audit.EventAccessDenied,
+			Event:     refusal.event,
 			Detail: map[string]any{
-				"reason":         appAccessAuditReason(decision.Source),
+				"reason":         refusal.reason,
 				"client_id":      clientID,
 				"principal_kind": "access_token",
 			},
@@ -178,11 +178,7 @@ func (p *Provider) HandleUserinfo(w http.ResponseWriter, r *http.Request) {
 		writeBearerError(w, r, http.StatusUnauthorized, "invalid access token")
 		return
 	}
-
-	var scope []string
-	if s, ok := claims["scope"].(string); ok {
-		scope = allowedGrantScope(strings.Fields(s), client.AllowedScopes)
-	}
+	decision, scope := access.decision, access.scope
 
 	var groups []string
 	if hasScope(scope, "groups") {

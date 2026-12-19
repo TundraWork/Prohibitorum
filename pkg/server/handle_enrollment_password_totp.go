@@ -242,13 +242,8 @@ func (s *Server) handleEnrollmentPasswordTOTPVerifyHTTP(w http.ResponseWriter, r
 			writeAuthErr(w, authn.ErrEnrollmentConsumed())
 			return
 		}
-		// Reset wipes ALL prior credentials (passkeys here; the password/TOTP/
-		// recovery rows are replaced below by UpsertPasswordCredential +
-		// EnrollConfirmedForTx).
-		if derr := qtx.DeleteAllCredentialsForAccount(r.Context(), a.ID); derr != nil {
-			writeAuthErr(w, fmt.Errorf("enrollment/password-totp/verify reset: delete creds: %w", derr))
-			return
-		}
+		// Reset clears every local sign-in method; the password, TOTP and
+		// recovery codes are set up again below.
 		if serr := settleCompletedReset(r.Context(), qtx, a.ID); serr != nil {
 			writeAuthErr(w, fmt.Errorf("enrollment/password-totp/verify reset: %w", serr))
 			return

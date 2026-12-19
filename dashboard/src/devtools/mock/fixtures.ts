@@ -3664,6 +3664,14 @@ function writeReply(
         draft.lists.sessions = decrement(draft.lists.sessions);
       });
 
+    case "/api/prohibitorum/me/sessions/revoke-others": {
+      // The first mocked session is the current one; it alone remains.
+      const revoked = Math.max(clampCount(config.lists.sessions) - 1, 0);
+      return json({ revoked }, (draft) => {
+        draft.lists.sessions = Math.min(draft.lists.sessions, 1);
+      });
+    }
+
     case "/api/prohibitorum/me/identities/{id}/unlink":
       return empty(204, (draft) => {
         draft.lists.identities = decrement(draft.lists.identities);

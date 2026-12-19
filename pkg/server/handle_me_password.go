@@ -41,5 +41,6 @@ func (s *Server) handleMePasswordSetHTTP(w http.ResponseWriter, r *http.Request)
 		writeAuthErr(w, err)
 		return
 	}
+	_, _ = s.signOutOtherSessions(r.Context(), sess, "password_set")
 	w.WriteHeader(http.StatusNoContent)
 }

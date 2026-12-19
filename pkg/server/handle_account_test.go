@@ -77,6 +77,11 @@ func (q *accountUpdateTestTx) ConsumeResetEnrollmentsForAccount(context.Context,
 	return nil
 }
 
+func (q *accountUpdateTestTx) RevokeAllPATsForAccount(context.Context, int32) (int64, error) {
+	q.order = append(q.order, "revoke_pats")
+	return 0, nil
+}
+
 type accountUpdateTestRunner struct{ tx *accountUpdateTestTx }
 
 func (r accountUpdateTestRunner) BeginAccountUpdateTx(context.Context) (accountUpdateTx, error) {
@@ -258,7 +263,7 @@ func TestHandleUpdateAccountDisablingRetiresResetLinks(t *testing.T) {
 	if _, err := s.handleUpdateAccount(accountUpdateContext(), in); err != nil {
 		t.Fatalf("handleUpdateAccount: %v", err)
 	}
-	want := []string{"begin", "lock", "update", "retire_reset_links", "commit"}
+	want := []string{"begin", "lock", "update", "retire_reset_links", "revoke_pats", "commit"}
 	if fmt.Sprint(tx.order) != fmt.Sprint(want) {
 		t.Fatalf("order = %v, want %v", tx.order, want)
 	}

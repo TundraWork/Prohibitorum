@@ -281,6 +281,20 @@ func (q *Queries) PATGrantsApp(ctx context.Context, arg PATGrantsAppParams) (boo
 	return exists, err
 }
 
+const revokeAllPATsForAccount = `-- name: RevokeAllPATsForAccount :execrows
+UPDATE personal_access_token
+SET revoked_at = now()
+WHERE account_id = $1 AND revoked_at IS NULL
+`
+
+func (q *Queries) RevokeAllPATsForAccount(ctx context.Context, accountID int32) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeAllPATsForAccount, accountID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const revokePAT = `-- name: RevokePAT :execrows
 UPDATE personal_access_token
 SET revoked_at = now()

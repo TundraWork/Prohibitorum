@@ -498,6 +498,13 @@ var OperationRevokeMySession = huma.Operation{
 	Summary:     "Revoke one of the caller's sessions by id; cannot target the current session.",
 }
 
+var OperationRevokeMyOtherSessions = huma.Operation{
+	OperationID: "revokeMyOtherSessions",
+	Method:      http.MethodPost,
+	Path:        "/me/sessions/revoke-others",
+	Summary:     "Sign the caller out of every session except the current one.",
+}
+
 var OperationListMyTokens = huma.Operation{
 	OperationID: "listMyTokens",
 	Method:      http.MethodGet,

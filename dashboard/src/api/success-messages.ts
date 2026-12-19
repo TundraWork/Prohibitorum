@@ -48,6 +48,10 @@ export const successMessage = {
     message: "Password and authenticator turned off",
   }),
   endSession: msg({ id: "success.session.ended", message: "Session ended" }),
+  endOtherSessions: msg({
+    id: "success.sessions.others_ended",
+    message: "Other sessions ended",
+  }),
   endAllSessions: msg({
     id: "success.sessions.ended",
     message: "Signed out everywhere",

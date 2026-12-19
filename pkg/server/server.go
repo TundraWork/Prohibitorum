@@ -803,6 +803,7 @@ func (s *Server) registerOperations() {
 	registerOpHTTP(s.router, "POST", "/api/prohibitorum/me/password-totp/verify", sessionReq, s.handleMePasswordTOTPVerifyHTTP)
 	registerOp(mgmt, contract.OperationListMySessions, s.handleListMySessions, sessionReq)
 	registerOp(mgmt, contract.OperationRevokeMySession, s.handleRevokeMySession, sessionReq)
+	registerOp(mgmt, contract.OperationRevokeMyOtherSessions, s.handleRevokeMyOtherSessions, sessionReq)
 	registerOp(mgmt, contract.OperationListMyTokens, s.handleListMyTokens, sessionReq)
 	registerSudoOp(s, mgmt, contract.OperationCreateMyToken, s.handleCreateMyToken, sessionReq)
 	registerSudoOp(s, mgmt, contract.OperationRevokeMyToken, s.handleRevokeMyToken, sessionReq)

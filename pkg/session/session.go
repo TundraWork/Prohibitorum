@@ -35,6 +35,7 @@ type SessionQueries interface {
 	InsertSession(ctx context.Context, arg db.InsertSessionParams) (db.Session, error)
 	RevokeSession(ctx context.Context, id string) error
 	RevokeAllSessionsByAccount(ctx context.Context, accountID int32) error
+	RevokeOtherSessionsByAccount(ctx context.Context, arg db.RevokeOtherSessionsByAccountParams) error
 }
 
 type SessionStore struct {
@@ -80,6 +81,31 @@ func (s *SessionStore) acquireMutationLease(ctx context.Context, accountID int32
 		return sessionMutationLease{}, errSessionMutationLeaseUnavailable
 	}
 	return lease, nil
+}
+
+// Load holds the account's mutation lease for one compare-and-swap, so a
+// revocation that finds it taken waits for it rather than giving up and
+// leaving every session in place. revokeLeaseWait bounds the wait far above
+// that critical section; a lease still held after it belongs to a holder
+// that stalled, and the revocation reports the failure.
+const (
+	revokeLeaseWait  = 2 * time.Second
+	revokeLeaseRetry = 10 * time.Millisecond
+)
+
+func (s *SessionStore) waitForMutationLease(ctx context.Context, accountID int32) (sessionMutationLease, error) {
+	deadline := time.Now().Add(revokeLeaseWait)
+	for {
+		lease, err := s.acquireMutationLease(ctx, accountID)
+		if !errors.Is(err, errSessionMutationLeaseUnavailable) || time.Now().After(deadline) {
+			return lease, err
+		}
+		select {
+		case <-ctx.Done():
+			return sessionMutationLease{}, ctx.Err()
+		case <-time.After(revokeLeaseRetry):
+		}
+	}
 }
 
 func (s *SessionStore) releaseMutationLease(ctx context.Context, lease sessionMutationLease) {
@@ -555,9 +581,38 @@ func (s *SessionStore) RevokeBySessionID(ctx context.Context, accountID int32, s
 // RevokeAllForAccount removes every session for the given account while
 // holding the same distributed mutation lease used by Load refresh/backfill.
 // Returns the count of deleted entries and the first error encountered.
+//
+// Every session row of the account is stamped revoked, not only the live
+// ones: what was minted from a session (a forward-auth session, an access
+// token) is refused once its row is, including one whose session had already
+// expired. The stamp is part of the revocation, so its failure is returned.
 func (s *SessionStore) RevokeAllForAccount(ctx context.Context, accountID int32) (int, error) {
-	lease, err := s.acquireMutationLease(ctx, accountID)
+	return s.revokeAccountSessions(ctx, accountID, "")
+}
+
+// RevokeOthersForAccount is RevokeAllForAccount sparing the session keep
+// (the caller's own): signing out the account everywhere else.
+func (s *SessionStore) RevokeOthersForAccount(ctx context.Context, accountID int32, keep string) (int, error) {
+	if keep == "" {
+		return 0, errors.New("session: revoke-others needs the session to keep")
+	}
+	return s.revokeAccountSessions(ctx, accountID, keep)
+}
+
+func (s *SessionStore) revokeAccountSessions(ctx context.Context, accountID int32, keep string) (int, error) {
+	// The rows are stamped whatever happens to the KV half: the stamp alone
+	// ends what the sessions signed in to, and stamping twice is harmless.
+	stamp := func() error {
+		if keep == "" {
+			return s.q.RevokeAllSessionsByAccount(ctx, accountID)
+		}
+		return s.q.RevokeOtherSessionsByAccount(ctx, db.RevokeOtherSessionsByAccountParams{AccountID: accountID, ID: keep})
+	}
+	lease, err := s.waitForMutationLease(ctx, accountID)
 	if err != nil {
+		if pgErr := stamp(); pgErr != nil {
+			return 0, errors.Join(fmt.Errorf("session: revoke-all lease: %w", err), fmt.Errorf("session: revoke-all pg: %w", pgErr))
+		}
 		return 0, fmt.Errorf("session: revoke-all lease: %w", err)
 	}
 	defer s.releaseMutationLease(ctx, lease)
@@ -574,6 +629,12 @@ func (s *SessionStore) RevokeAllForAccount(ctx context.Context, accountID int32)
 			return deleted, fmt.Errorf("session: scan: %w", err)
 		}
 		for _, entry := range result.Entries {
+			if keep != "" {
+				var data authn.SessionData
+				if json.Unmarshal([]byte(entry.Value), &data) == nil && data.SessionID == keep {
+					continue
+				}
+			}
 			if err := s.kv.Del(ctx, entry.Key); err != nil {
 				if firstErr == nil {
 					firstErr = err
@@ -587,8 +648,8 @@ func (s *SessionStore) RevokeAllForAccount(ctx context.Context, accountID int32)
 			break
 		}
 	}
-	if err := s.q.RevokeAllSessionsByAccount(ctx, accountID); err != nil {
-		logx.WithContext(ctx).WithError(err).Warn("session: revoke-all pg failed (KV already cleared)")
+	if pgErr := stamp(); pgErr != nil && firstErr == nil {
+		firstErr = fmt.Errorf("session: revoke-all pg: %w", pgErr)
 	}
 	owned, leaseErr := s.kv.CompareAndSwap(ctx, lease.key, lease.owner, lease.owner, sessionMutationLeaseTTL)
 	if leaseErr != nil {

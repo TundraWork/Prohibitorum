@@ -920,3 +920,7 @@ func TestSudoMethodsFreshMatchesGateWithoutExtendingWindow(t *testing.T) {
 		})
 	}
 }
+
+func (*fakeSudoQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
+}

@@ -83,5 +83,6 @@ func (s *Server) handleMeRevokePwdTOTPHTTP(w http.ResponseWriter, r *http.Reques
 		writeAuthErr(w, err)
 		return
 	}
+	_, _ = s.signOutOtherSessions(ctx, sess, "password_totp_removed")
 	w.WriteHeader(http.StatusNoContent)
 }

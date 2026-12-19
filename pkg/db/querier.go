@@ -335,12 +335,14 @@ type Querier interface {
 	ReserveAuthAttempt(ctx context.Context, arg ReserveAuthAttemptParams) (ReserveAuthAttemptRow, error)
 	ResetAuthThrottle(ctx context.Context, arg ResetAuthThrottleParams) error
 	RetireSigningKey(ctx context.Context, arg RetireSigningKeyParams) (SigningKey, error)
+	RevokeAllPATsForAccount(ctx context.Context, accountID int32) (int64, error)
 	RevokeAllSessionsByAccount(ctx context.Context, accountID int32) error
 	// Same DB effect as ConsumeEnrollment but intent-restricted to 'invite' so an
 	// admin cannot accidentally use this to mark a bootstrap/reset token consumed.
 	// Returns the row only if it was unconsumed AND of intent=invite; otherwise
 	// pgx.ErrNoRows surfaces and the handler maps to invitation_not_found.
 	RevokeInvitation(ctx context.Context, token string) (Enrollment, error)
+	RevokeOtherSessionsByAccount(ctx context.Context, arg RevokeOtherSessionsByAccountParams) error
 	RevokePAT(ctx context.Context, arg RevokePATParams) (int64, error)
 	RevokePATByID(ctx context.Context, id int32) (int64, error)
 	RevokeSession(ctx context.Context, id string) error

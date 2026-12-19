@@ -1474,3 +1474,7 @@ func TestSLODistinctRequestAlreadyGoneSessionStillSuccess(t *testing.T) {
 		t.Errorf("deleted rows = %v, want [%s] (orphan cleaned)", del, sid)
 	}
 }
+
+func (fakeSessionQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
+}
