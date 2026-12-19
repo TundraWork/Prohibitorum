@@ -16,6 +16,8 @@ import (
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/credential/password"
 	"prohibitorum/pkg/db"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // AccessTokenTTL and IDTokenTTL are the DEFAULT lifetimes of the access and ID
@@ -132,7 +134,8 @@ func (p *Provider) HandleToken(w http.ResponseWriter, r *http.Request) {
 // grantAuthorizationCode exchanges a single-use authorization code for an
 // access token, ID token, and (when offline_access was granted) a refresh
 // token. It enforces client binding, redirect_uri match, and PKCE, and trips
-// reuse detection: a replayed code revokes the refresh family it had minted.
+// reuse detection: a replayed code revokes the access token and the refresh
+// family the first exchange issued (RFC 9700 §4.2.4).
 func (p *Provider) grantAuthorizationCode(w http.ResponseWriter, r *http.Request, client db.OidcClient) {
 	ctx := r.Context()
 	code := r.PostForm.Get("code")
@@ -140,11 +143,11 @@ func (p *Provider) grantAuthorizationCode(w http.ResponseWriter, r *http.Request
 	ac, err := consumeCode(ctx, p.kv, code)
 	if err != nil {
 		if errors.Is(err, errCodeNotFound) {
-			// A miss may be a replay: if this code was previously consumed, it
-			// recorded the refresh family it minted. Revoke that whole family
-			// (defeating a stolen-code race) and audit a security event.
-			if fid, ok := usedFamily(ctx, p.kv, code); ok {
-				_ = revokeFamily(ctx, p.kv, fid)
+			// A miss may be a replay: a consumed code left a marker naming
+			// what it was exchanged for. Revoke all of it (defeating a
+			// stolen-code race) and audit a security event.
+			if use, ok := codeUseOf(ctx, p.kv, code); ok {
+				p.revokeCodeUse(ctx, code, use)
 				p.auditTokenEvent(ctx, r, audit.EventFail, nil, map[string]any{
 					"reason":    "code_replay",
 					"client_id": client.ClientID,
@@ -161,6 +164,18 @@ func (p *Provider) grantAuthorizationCode(w http.ResponseWriter, r *http.Request
 		writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidGrant, "invalid authorization code")
 		return
 	}
+
+	// Mark the code used at once, with the jti its access token will carry,
+	// so a replay arriving while this exchange is still running can already
+	// revoke that token.
+	now := time.Now()
+	jti, err := randJTI()
+	if err != nil {
+		writeOIDCError(w, r, http.StatusInternalServerError, errCodeServerError, "could not mint tokens")
+		return
+	}
+	use := codeUse{JTI: jti, Exp: now.Add(p.accessTokenTTL()).Unix()}
+	_ = markCodeUsed(ctx, p.kv, code, use, p.authCodeTTL())
 
 	// Bind the code to the authenticated client (RFC 6749 §4.1.3): a code
 	// minted for one client must not be redeemable by another.
@@ -211,6 +226,19 @@ func (p *Provider) grantAuthorizationCode(w http.ResponseWriter, r *http.Request
 	// rejects an empty code_challenge at mint time), so a missing challenge is
 	// only ever reachable for a require_pkce=false client that legitimately opted
 	// out — exactly the case that must exchange without a verifier.
+	//
+	// The reverse also fails: a verifier for a code minted without a challenge
+	// means the authorization request was not the one the client started
+	// (a PKCE downgrade, RFC 9700 §2.1.1).
+	if ac.CodeChallenge == "" && r.PostForm.Get("code_verifier") != "" {
+		acID := ac.AccountID
+		p.auditTokenEvent(ctx, r, audit.EventFail, &acID, map[string]any{
+			"reason":    "pkce_unexpected_verifier",
+			"client_id": client.ClientID,
+		})
+		writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidGrant, "code_verifier sent for a code issued without code_challenge")
+		return
+	}
 	if ac.CodeChallenge != "" {
 		if !verifyPKCE(r.PostForm.Get("code_verifier"), ac.CodeChallenge) {
 			acID := ac.AccountID
@@ -313,18 +341,14 @@ func (p *Provider) grantAuthorizationCode(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	now := time.Now()
-
-	accessToken, idToken, err := p.mintAccessAndIDTokens(ctx, acct, client, ac.Nonce, ac.SessionID, ac.ACR, ac.AMR, scope, decision.ExposedGroupSlugs(), ac.AuthTime, now)
+	accessToken, idToken, err := p.mintAccessAndIDTokens(ctx, acct, client, ac.Nonce, ac.SessionID, ac.ACR, ac.AMR, scope, decision.ExposedGroupSlugs(), ac.AuthTime, now, jti)
 	if err != nil {
 		writeOIDCError(w, r, http.StatusInternalServerError, errCodeServerError, "could not mint tokens")
 		return
 	}
 
-	// Refresh token only when offline_access was granted. We then record, on
-	// the consumed code, which family it minted: a later replay of this code
-	// revokes that family. issueRefresh returns the family id directly, so the
-	// replay marker is recorded without a second lookup.
+	// Refresh token only when offline_access was granted. We then add the
+	// family to the code's replay marker, so a later replay revokes it too.
 	var refreshToken string
 	if hasScope(scope, "offline_access") {
 		rt, fid, err := issueRefresh(ctx, p.kv, refreshFamily{
@@ -342,7 +366,17 @@ func (p *Provider) grantAuthorizationCode(w http.ResponseWriter, r *http.Request
 			writeOIDCError(w, r, http.StatusInternalServerError, errCodeServerError, "could not issue refresh token")
 			return
 		}
-		_ = markCodeUsed(ctx, p.kv, code, fid, p.authCodeTTL())
+		use.FamilyID = fid
+		_ = markCodeUsed(ctx, p.kv, code, use, p.authCodeTTL())
+		// A replay that read the marker before the family was in it has
+		// revoked the jti: the family must go as well. (The replay revokes
+		// the jti, then re-reads the marker; this side writes the family,
+		// then checks the jti; one of the two sees the other.)
+		if revoked, rerr := p.queries.IsJTIRevoked(ctx, jti); rerr == nil && revoked {
+			_ = revokeFamily(ctx, p.kv, fid)
+			writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidGrant, "authorization code already used")
+			return
+		}
 		refreshToken = rt
 	}
 
@@ -370,8 +404,9 @@ func (p *Provider) grantAuthorizationCode(w http.ResponseWriter, r *http.Request
 // nonce is "" for the refresh grant (the refresh family snapshots no nonce, so
 // the re-issued ID token correctly omits the nonce claim). The access token's
 // aud is the issuer itself: the OP is its own resource server (notably for
-// /userinfo). Returns (accessToken, idToken, err).
-func (p *Provider) mintAccessAndIDTokens(ctx context.Context, acct db.Account, client db.OidcClient, nonce, sid, acr string, amr, scope, groups []string, authTime, now time.Time) (string, string, error) {
+// /userinfo). jti is the access token's ID; "" generates one. Returns
+// (accessToken, idToken, err).
+func (p *Provider) mintAccessAndIDTokens(ctx context.Context, acct db.Account, client db.OidcClient, nonce, sid, acr string, amr, scope, groups []string, authTime, now time.Time, jti string) (string, string, error) {
 	issuer := p.cfg.OIDC.Issuer
 	subject, err := resolvePrincipal(ctx, p.queries, acct, oidcPrincipalSource(client.PrincipalSource))
 	if err != nil {
@@ -382,9 +417,10 @@ func (p *Provider) mintAccessAndIDTokens(ctx context.Context, acct db.Account, c
 		return "", "", err
 	}
 
-	jti, err := randJTI()
-	if err != nil {
-		return "", "", err
+	if jti == "" {
+		if jti, err = randJTI(); err != nil {
+			return "", "", err
+		}
 	}
 	atClaims := map[string]any{
 		"iss":                issuer,
@@ -455,4 +491,25 @@ func (p *Provider) auditTokenEvent(ctx context.Context, r *http.Request, event s
 		UserAgent: r.UserAgent(),
 		Detail:    detail,
 	})
+}
+
+// revokeCodeUse revokes what a replayed code was exchanged for: the access
+// token's jti, then the refresh family. The marker is read again after the
+// jti is revoked, because the first exchange may have added its family in
+// between (see grantAuthorizationCode).
+func (p *Provider) revokeCodeUse(ctx context.Context, code string, use codeUse) {
+	if use.JTI != "" {
+		// A second replay finds the row already there; the error is moot.
+		_ = p.queries.InsertRevokedJTI(ctx, db.InsertRevokedJTIParams{
+			Jti:       use.JTI,
+			ExpiresAt: pgtype.Timestamptz{Time: time.Unix(use.Exp, 0), Valid: true},
+			Reason:    pgtype.Text{String: "code_replay", Valid: true},
+		})
+	}
+	if again, ok := codeUseOf(ctx, p.kv, code); ok && again.FamilyID != "" {
+		use.FamilyID = again.FamilyID
+	}
+	if use.FamilyID != "" {
+		_ = revokeFamily(ctx, p.kv, use.FamilyID)
+	}
 }

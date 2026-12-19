@@ -55,9 +55,21 @@ type authCode struct {
 // digest of the code (kv.TokenKey), never the code itself.
 func codeKey(code string) string { return kv.TokenKey("oidc:code:", code) }
 
-// usedKey is the KV key under which the replay marker (the refresh family the
-// code minted) is recorded after the code is consumed.
+// usedKey is the KV key under which the replay marker (codeUse) is recorded
+// once the code is consumed.
 func usedKey(code string) string { return kv.TokenKey("oidc:code:used:", code) }
+
+// codeUse is what a consumed code leaves behind so that a replay can revoke
+// what the code was exchanged for: the access token's jti (written as soon as
+// the code is consumed, before the token is minted) and, once issued, the
+// refresh family.
+type codeUse struct {
+	JTI string `json:"jti"`
+	// Exp is the access token's expiry (unix seconds); its revoked_jti row
+	// lives as long as the token would.
+	Exp      int64  `json:"exp"`
+	FamilyID string `json:"family,omitempty"`
+}
 
 // mintCode generates a fresh single-use authorization code, JSON-encodes the
 // authCode state, and stores it under codeKey with the given ttl (the caller
@@ -100,21 +112,28 @@ func consumeCode(ctx context.Context, store kv.Store, code string) (*authCode, e
 	return &ac, nil
 }
 
-// markCodeUsed records that a consumed code minted the given refresh family,
-// keyed by the code. If the code is later replayed, usedFamily surfaces this
-// family so the whole token family can be revoked. The marker outlives the
-// code (codeTTL + usedMarkerGrace) to catch replays arriving just after the
-// code expires; codeTTL is the same effective TTL the code was minted with.
-func markCodeUsed(ctx context.Context, store kv.Store, code, familyID string, codeTTL time.Duration) error {
-	return store.SetEx(ctx, usedKey(code), familyID, codeTTL+usedMarkerGrace)
+// markCodeUsed records the replay marker for a consumed code. The marker
+// outlives the code (codeTTL + usedMarkerGrace) to catch replays arriving just
+// after the code expires; codeTTL is the same effective TTL the code was
+// minted with.
+func markCodeUsed(ctx context.Context, store kv.Store, code string, use codeUse, codeTTL time.Duration) error {
+	payload, err := json.Marshal(use)
+	if err != nil {
+		return err
+	}
+	return store.SetEx(ctx, usedKey(code), string(payload), codeTTL+usedMarkerGrace)
 }
 
-// usedFamily reports whether a code has already been consumed and, if so, the
-// refresh family it minted. ok is false when no marker exists.
-func usedFamily(ctx context.Context, store kv.Store, code string) (string, bool) {
+// codeUseOf reports whether a code has already been consumed and, if so, what
+// it was exchanged for. ok is false when no marker exists.
+func codeUseOf(ctx context.Context, store kv.Store, code string) (codeUse, bool) {
 	val, err := store.Get(ctx, usedKey(code))
 	if err != nil {
-		return "", false
+		return codeUse{}, false
 	}
-	return val, true
+	var use codeUse
+	if json.Unmarshal([]byte(val), &use) != nil {
+		return codeUse{}, false
+	}
+	return use, true
 }

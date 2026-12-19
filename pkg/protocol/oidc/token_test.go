@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -59,6 +60,49 @@ type fakeTokenQueries struct {
 	// consent holds each "account/client" pair's granted scopes for a client
 	// that asks for consent; absent is no consent.
 	consent map[string][]string
+	// revokedJTIs is the revoked_jti table; onJTICheck runs before
+	// IsJTIRevoked answers, to stage a request landing in between.
+	revokedJTIs map[string]db.InsertRevokedJTIParams
+	onJTICheck  func(jti string)
+}
+
+func (f *fakeTokenQueries) InsertRevokedJTI(_ context.Context, arg db.InsertRevokedJTIParams) error {
+	if f.revokedJTIs == nil {
+		f.revokedJTIs = map[string]db.InsertRevokedJTIParams{}
+	}
+	if _, dup := f.revokedJTIs[arg.Jti]; dup {
+		return errors.New("duplicate key value violates unique constraint")
+	}
+	f.revokedJTIs[arg.Jti] = arg
+	return nil
+}
+
+func (f *fakeTokenQueries) IsJTIRevoked(_ context.Context, jti string) (bool, error) {
+	if f.onJTICheck != nil {
+		f.onJTICheck(jti)
+	}
+	_, ok := f.revokedJTIs[jti]
+	return ok, nil
+}
+
+// accessTokenJTI reads the jti claim of a minted access token (unverified).
+func accessTokenJTI(t *testing.T, token string) string {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("access token is not a JWS: %q", token)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	var claims struct {
+		JTI string `json:"jti"`
+	}
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	return claims.JTI
 }
 
 func (f *fakeTokenQueries) GetConsent(_ context.Context, arg db.GetConsentParams) ([]string, error) {
@@ -540,6 +584,36 @@ func TestTokenNoPKCEExchangeSucceeds(t *testing.T) {
 	}
 }
 
+// A code_verifier for a code issued without code_challenge is a PKCE
+// downgrade (RFC 9700 §2.1.1): the client started a flow with a challenge,
+// the code came from one without.
+func TestTokenVerifierWithoutChallengeRejected(t *testing.T) {
+	h := newTokenHarness(t)
+	ac := baseAuthCode()
+	ac.CodeChallenge = ""
+	ac.CodeChallengeMethod = ""
+	code := h.mintTestCode(t, ac)
+
+	rec := httptest.NewRecorder()
+	h.p.HandleToken(rec, tokenReq(codeExchangeForm(code, testVerifier, testRedirect)))
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("verifier without challenge must be rejected; got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if got := decodeError(t, rec); got != errCodeInvalidGrant {
+		t.Fatalf("want %s, got %s", errCodeInvalidGrant, got)
+	}
+	var audited bool
+	for _, r := range h.audit.records {
+		if r.Detail["reason"] == "pkce_unexpected_verifier" {
+			audited = true
+		}
+	}
+	if !audited {
+		t.Fatal("expected a pkce_unexpected_verifier audit record")
+	}
+}
+
 // TestTokenWithChallengeStillRequiresVerifier verifies the converse: a code that
 // DOES carry a stored challenge still requires a matching verifier. Omitting the
 // verifier (or sending a wrong one) must fail with invalid_grant — the gating
@@ -597,6 +671,14 @@ func TestTokenReplayRevokesFamily(t *testing.T) {
 	// The refresh family minted by the original exchange must now be revoked.
 	if _, ok := lookupRefresh(ctx, h.p.kv, resp.RefreshToken); ok {
 		t.Fatal("refresh family should be revoked after code replay")
+	}
+	// So must its access token.
+	row, ok := h.p.queries.(*fakeTokenQueries).revokedJTIs[accessTokenJTI(t, resp.AccessToken)]
+	if !ok {
+		t.Fatal("access token jti should be revoked after code replay")
+	}
+	if row.Reason.String != "code_replay" || row.ExpiresAt.Time.Before(time.Now().Add(h.p.accessTokenTTL()-time.Minute)) {
+		t.Fatalf("revoked_jti row = %+v, want reason code_replay and the token's expiry", row)
 	}
 
 	// A code_replay audit record must be emitted.
@@ -663,7 +745,8 @@ func TestTokenNoOfflineAccessNoRefresh(t *testing.T) {
 		t.Fatalf("expected no refresh token, got %q", resp.RefreshToken)
 	}
 
-	// Replay of a code that minted NO family → invalid_grant, no family marker.
+	// Replay of a code that minted NO family → invalid_grant; the access
+	// token is revoked and the replay audited all the same.
 	rec2 := httptest.NewRecorder()
 	h.p.HandleToken(rec2, tokenReq(codeExchangeForm(code, testVerifier, testRedirect)))
 	if rec2.Code != http.StatusBadRequest {
@@ -672,8 +755,54 @@ func TestTokenNoOfflineAccessNoRefresh(t *testing.T) {
 	if got := decodeError(t, rec2); got != errCodeInvalidGrant {
 		t.Fatalf("replay want %s, got %s", errCodeInvalidGrant, got)
 	}
-	if _, ok := usedFamily(context.Background(), h.p.kv, code); ok {
+	if use, _ := codeUseOf(context.Background(), h.p.kv, code); use.FamilyID != "" {
 		t.Fatal("a no-offline_access code must not record a used family")
+	}
+	if _, ok := h.p.queries.(*fakeTokenQueries).revokedJTIs[accessTokenJTI(t, resp.AccessToken)]; !ok {
+		t.Fatal("access token jti should be revoked after code replay")
+	}
+	var sawReplay bool
+	for _, r := range h.audit.records {
+		if r.Detail["reason"] == "code_replay" {
+			sawReplay = true
+		}
+	}
+	if !sawReplay {
+		t.Fatal("expected a code_replay audit record")
+	}
+}
+
+// A replay that lands while the first exchange is still running, after it
+// marked the code but before it added the refresh family, revokes the jti
+// only; the exchange then sees the revoked jti, revokes its own family and
+// fails.
+func TestTokenReplayDuringExchangeRevokesFamily(t *testing.T) {
+	h := newTokenHarness(t)
+	q := h.p.queries.(*fakeTokenQueries)
+	code := h.mintTestCode(t, baseAuthCode())
+
+	raced := false
+	q.onJTICheck = func(jti string) {
+		q.onJTICheck = nil
+		raced = true
+		// The replay read the marker before the family was in it.
+		_ = q.InsertRevokedJTI(context.Background(), db.InsertRevokedJTIParams{Jti: jti})
+	}
+
+	rec := httptest.NewRecorder()
+	h.p.HandleToken(rec, tokenReq(codeExchangeForm(code, testVerifier, testRedirect)))
+	if !raced {
+		t.Fatal("the exchange never checked its jti")
+	}
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("exchange raced by a replay want 400, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	use, ok := codeUseOf(context.Background(), h.p.kv, code)
+	if !ok || use.FamilyID == "" {
+		t.Fatalf("marker = %+v, want the family recorded", use)
+	}
+	if _, err := h.p.kv.Get(context.Background(), refreshFamilyKey(use.FamilyID)); err == nil {
+		t.Fatal("the family must be revoked")
 	}
 }
 
