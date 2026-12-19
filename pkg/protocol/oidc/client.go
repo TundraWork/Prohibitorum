@@ -125,6 +125,23 @@ func parseBasicCredentials(r *http.Request) (id, secret string, present, ok bool
 	return id, secret, true, true
 }
 
+// maxClientRequestBody caps the form body of the client-authenticated
+// endpoints (/oauth/token, /oauth/introspect, /oauth/revoke). Their forms are a
+// few hundred bytes; the cap applies before client authentication, which can
+// wait several seconds for an argon2id slot while holding the body.
+const maxClientRequestBody = 64 << 10
+
+// parseClientForm reads the request form under maxClientRequestBody. On
+// failure it has written 400 invalid_request and reports false.
+func parseClientForm(w http.ResponseWriter, r *http.Request) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxClientRequestBody)
+	if err := r.ParseForm(); err != nil {
+		writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidRequest, "could not parse request body")
+		return false
+	}
+	return true
+}
+
 // authenticateClient identifies and authenticates the token-endpoint caller.
 //
 // It extracts the presented client_id and (optional) secret from either an

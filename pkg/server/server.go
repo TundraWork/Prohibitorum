@@ -371,6 +371,7 @@ func NewServer(ctx context.Context) (*Server, error) {
 	// carries the request ID but never reaches session loading or body
 	// processing.
 	installRequestGuardChain(router, config.PublicOrigins)
+	router.Use(requestBodyLimitMW)
 	router.Use(requestMetaMW(clientIPResolver.IP))
 	browserSessions := sessstore.NewManager(config, queries, sessionStore, clientIPResolver.IP)
 	router.Use(browserSessions.LoadSession())
@@ -618,7 +619,7 @@ func (s *Server) Serve() error {
 		addr = net.JoinHostPort(s.config.Host, strconv.Itoa(s.config.Port))
 	}
 	logx.WithFields(logrus.Fields{"addr": addr}).Info("serving API")
-	return http.ListenAndServe(addr, s.router)
+	return newHTTPServer(addr, s.router).ListenAndServe()
 }
 
 // pruneRevokedJTILoop deletes expired entries from the revoked_jti denylist once

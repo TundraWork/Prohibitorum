@@ -85,10 +85,7 @@ func randJTI() (string, error) {
 // and dispatches on grant_type. Client authentication failures map uniformly
 // to invalid_client (401) so they cannot be used to enumerate clients.
 func (p *Provider) HandleToken(w http.ResponseWriter, r *http.Request) {
-	// authenticateClient calls r.ParseForm(); ParseForm again defensively in
-	// case the auth path changes — it is idempotent and cheap.
-	if err := r.ParseForm(); err != nil {
-		writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidRequest, "could not parse request body")
+	if !parseClientForm(w, r) {
 		return
 	}
 
