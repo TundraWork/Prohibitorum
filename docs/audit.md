@@ -155,12 +155,13 @@ Known operational caveats:
 
 | Item | Status | Notes / source |
 |---|---|---|
-| Authorization Code + PKCE only | ✅ | `response_type=code` only; PKCE S256 enforced at `/oauth/authorize`; PKCE mismatch → invalid_grant |
+| Authorization Code + PKCE only | ✅ | `response_type=code` only; PKCE S256 enforced at `/oauth/authorize`; PKCE mismatch → invalid_grant; a `code_verifier` for a code issued without `code_challenge` → invalid_grant (PKCE downgrade, RFC 9700 §2.1.1) |
 | PKCE required for public clients; confidential by default with per-client opt-out | ✅ | `/oauth/authorize` enforces `require_pkce OR client_auth_method <> 'none'`; a relaxed confidential client (`require_pkce=false`, explicit operator opt-in via CLI `--require-pkce=false` / admin API `requirePkce:false`) may authorize without a `code_challenge`; a DB CHECK (`oidc_client_public_requires_pkce_check`) blocks `false` for public clients; create-time validation refuses the same combination; mismatch still rejected |
 | `code_challenge_method` allowlist rejects `plain` | ✅ | `plain` excluded ENTIRELY by a DB CHECK on `oidc_client.allowed_code_challenge_methods`; `/oauth/authorize` consults per-client `require_pkce` + `allowed_code_challenge_methods`. `code_challenge_method=plain` → redirect `error=invalid_request` |
-| `redirect_uri` exact-match (no wildcards) | ✅ | exact-match against `oidc_client.redirect_uris`; unregistered `redirect_uri` → DIRECT 400 (no redirect to the bad URI) |
+| `redirect_uri` exact-match (no wildcards) | ✅ | exact-match against `oidc_client.redirect_uris`, except that a registered `http` URI on a loopback IP literal (`127.0.0.0/8`, `[::1]`) matches on any port (RFC 8252 §7.3); unregistered `redirect_uri` → DIRECT 400 (no redirect to the bad URI). Registration refuses a relative URI, a fragment, user information, a wildcard host and `javascript:`/`data:`-style schemes, for `redirect_uris` and `post_logout_redirect_uris` alike |
+| Authorization request parameters | ✅ | a parameter sent twice → DIRECT 400 (RFC 6749 §3.1); `request` / `request_uri` → `request_not_supported` / `request_uri_not_supported` (OIDC Core §6); discovery publishes `request_parameter_supported: false`, `request_uri_parameter_supported: false`, `response_modes_supported: ["query"]` |
 | `post_logout_redirect_uris` exact-match list | ✅ | `/oidc/logout` exact-matches; redirects to the registered URI with `state` echoed |
-| Single-use authorization codes with replay revocation | ✅ | code is KV `Pop`-consumed; replay → family revoke + `code_replay` audit |
+| Single-use authorization codes with replay revocation | ✅ | code is KV `Pop`-consumed and marked used at once with its access token's `jti`; a replay → that `jti` into `revoked_jti`, family revoke, `code_replay` audit (RFC 9700 §4.2.4), with or without `offline_access` |
 | `iss` parameter in authorization response (RFC 9207) | ✅ | discovery `authorization_response_iss_parameter_supported:true`; `iss` on the 302 |
 | Discovery doc (RFC 8414 / OIDC Core) | ✅ | `/.well-known/openid-configuration` serves the live OP surface (introspection/revocation/end_session, `scopes_supported` incl `offline_access`, `code_challenge_methods_supported [S256]`, `token_endpoint_auth_methods_supported [client_secret_basic,client_secret_post,none]`); `claims_supported` lists `sub/iss/aud/exp/iat/nonce/auth_time/amr/acr/sid/at_hash/username/displayName/role/attributes`. `oidc.go` |
 | JWKS endpoint | ✅ | `/oauth/jwks` serves active+cached signing keys as RFC 7517 RSA JWKs; every verify resolves by `kid` |
@@ -194,7 +195,7 @@ Known operational caveats:
 | Dynamic client registration (RFC 7591) | ⚠️ out of scope | first-party static config (`architecture.md` → Out of scope) |
 | Pairwise sub identifiers | ⚠️ conditional | `subject_type='pairwise'` column reserved; only if RP correlation-resistance is needed |
 | Encrypted ID tokens (JWE) | ⚠️ deferred | TLS provides wire confidentiality |
-| RP-Initiated Logout 1.0 | ✅ | `/oidc/logout` validates `id_token_hint` sig + `iss` (tolerates expiry), revokes the `sid`'s session, exact-match `post_logout_redirect_uri`; 302 + `state`; `sid` session revoked → `/me` 401 |
+| RP-Initiated Logout 1.0 | ✅ | `/oidc/logout` validates `id_token_hint` sig + `iss` (tolerates expiry), revokes the `sid`'s session only when the requesting browser holds it (a hint alone ends nothing, RP-Initiated Logout §6), exact-match `post_logout_redirect_uri`; 302 + `state`; `sid` session revoked → `/me` 401 |
 | `prompt=login` forced re-auth | ✅ | full fresh re-login + single-use KV nonce (`pkg/authn` `DemandReauth`/`ConsumeReauth`, prefix `oidc:reauth:`). A stale session does NOT issue (its `auth_time` predates the demand); a fresh login + nonce issues |
 | `max_age` forced re-auth | ✅ | `max_age=0` always demands (bounces even a just-minted session); a large `max_age` is satisfied by a recent session |
 | `prompt=none` + re-auth demand → `login_required` | ✅ | no bounce — redirect carrying `error=login_required` (`prompt=login`+`none` → `invalid_request` is unit-tested) |
@@ -359,7 +360,7 @@ The OIDC OP surface (`pkg/protocol/oidc/*`) uses an RS256 alg-allowlist (rejects
 - `/oauth/authorize` treats a disabled-mid-session account as signed out — the guard `sess==nil || sess.Data==nil || (sess.Account!=nil && sess.Account.Disabled)` → login bounce. (unit-tested)
 - RFC 6749 §5.2 — `invalid_client` 401 carries `WWW-Authenticate` when Basic auth was used.
 - Rate-limit 429s use the `temporarily_unavailable` OAuth code.
-- `validateAccessToken` asserts `aud == issuer` (no confused deputy behind the single-audience design).
+- `validateAccessToken` asserts `aud == issuer`. Every access token carries the same `aud`, so `aud` cannot tell a resource server which application a token was issued to: a token from one client passes another application's self-validating resource server unless that server checks `client_id` (`integration.md`, "Access tokens"). `/userinfo` re-applies the token's own client's access policy and `/oauth/introspect` answers only the client the token was issued to.
 - The `revoked_jti` denylist is pruned hourly by a background goroutine in `Serve()` (`PruneExpiredRevokedJTI`) to bound growth.
 - `/oidc/logout` rejects an access token (`typ:at+jwt`) presented as an `id_token_hint`.
 - The refresh grant fails closed (revokes the family) if token minting fails after a rotation, instead of locking the client out.
@@ -367,7 +368,7 @@ The OIDC OP surface (`pkg/protocol/oidc/*`) uses an RS256 alg-allowlist (rejects
 - Refresh rotation is a compare-and-swap on the family record; a just-rotated token re-presented within a 10 s window returns the same successor instead of tripping reuse detection (`pkg/protocol/oidc/refresh.go`).
 
 **Accepted / deferred:**
-- The code-replay→family-revoke marker is written after minting and is best-effort, so a *concurrent* replay during the mint window (PKCE still protects passive interceptors) escapes family revocation — single-use itself still holds.
+- Access tokens are not audience-restricted per resource (no RFC 8707 `resource` parameter); resource servers tell applications apart by `client_id`.
 
 ## Forced-re-auth and IdP-initiated SSO mechanisms
 
