@@ -69,8 +69,16 @@ var sudoGatedRoutes = []sudoRoute{
 	{method: "POST", path: "/api/prohibitorum/forward-auth-apps/delete", body: `{}`},
 	{method: "POST", path: "/api/prohibitorum/saml-applications/delete", body: `{"id":1}`},
 
-	// Identity provider deletion
+	// Identity provider deletion, and any edit of its configuration: the
+	// configuration decides who signs in as the linked accounts (PHB-200).
 	{method: "POST", path: "/api/prohibitorum/identity-providers/delete", body: `{"slug":"x"}`},
+	{method: "PUT", path: "/api/prohibitorum/identity-providers/x", body: `{}`},
+
+	// Asserting or promoting another account's verified address (PHB-205).
+	// Adding one as verified and removing a verified one are gated inside the
+	// handlers; see handle_admin_account_emails_test.go.
+	{method: "POST", path: "/api/prohibitorum/accounts/1/emails/2/verify", body: ``},
+	{method: "POST", path: "/api/prohibitorum/accounts/1/emails/2/primary", body: ``},
 
 	// Account deletion and enrollment reissue — typed Huma ops via
 	// registerSudoOp. A role change through PUT /accounts/{id} is gated inside
@@ -96,11 +104,10 @@ var droppedSudoRoutes = []sudoRoute{
 	{method: "PUT", path: "/api/prohibitorum/admin/settings", body: `{"instanceName":"x"}`},
 	{method: "PUT", path: "/api/prohibitorum/admin/settings/maintenance", body: `{"maintenanceMode":true}`},
 
-	// PHB-148 account emails — admin assertions, primary change, removal and
-	// the mail settings/test send are ordinary admin maintenance, never sudo.
+	// PHB-148 account emails — adding an unverified address, the route of
+	// removal (gated inside for a verified address), and the mail
+	// settings/test send are ordinary admin maintenance.
 	{method: "POST", path: "/api/prohibitorum/accounts/1/emails", body: `{"address":"a@b.example"}`, noBodyControls: true},
-	{method: "POST", path: "/api/prohibitorum/accounts/1/emails/2/verify", body: ``},
-	{method: "POST", path: "/api/prohibitorum/accounts/1/emails/2/primary", body: ``},
 	{method: "DELETE", path: "/api/prohibitorum/accounts/1/emails/2", body: ``},
 	{method: "GET", path: "/api/prohibitorum/admin/settings/mail", body: ``},
 	{method: "POST", path: "/api/prohibitorum/admin/settings/mail/test", body: `{"to":"a@b.example"}`, noBodyControls: true},
@@ -128,7 +135,6 @@ var droppedSudoRoutes = []sudoRoute{
 
 	// Identity providers
 	{method: "POST", path: "/api/prohibitorum/identity-providers", body: `{}`},
-	{method: "PUT", path: "/api/prohibitorum/identity-providers/x", body: `{}`},
 	{method: "POST", path: "/api/prohibitorum/identity-providers/rotate-secret", body: `{"slug":"x"}`},
 	{method: "POST", path: "/api/prohibitorum/identity-providers/social/operator-session/start", body: `{"username":"u","password":"p"}`},
 	{method: "POST", path: "/api/prohibitorum/identity-providers/social/operator-session/verify", body: `{"challenge":"c","method":"totp","code":"1"}`},

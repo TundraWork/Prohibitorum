@@ -926,12 +926,14 @@ func (s *Server) registerOperations() {
 	registerOp(mgmt, contract.OperationRevokeInvitation, s.handleRevokeInvitation, admin)
 
 	// Admin: account email addresses (PHB-148) — assertion, primary, removal.
-	// Admin-only but never sudo-gated: these are account maintenance, not
-	// instance-sensitive operations.
+	// A verified address is an identity applications match on, so a write that
+	// asserts, promotes or removes one takes sudo (PHB-205): verify and primary
+	// always do; add and delete check inside the handler, since adding or
+	// removing an unverified address hands nothing over.
 	registerOp(mgmt, contract.OperationListAccountEmails, s.handleListAccountEmails, admin)
 	registerOp(mgmt, contract.OperationAddAccountEmail, s.handleAddAccountEmail, admin)
-	registerOp(mgmt, contract.OperationVerifyAccountEmail, s.handleVerifyAccountEmail, admin)
-	registerOp(mgmt, contract.OperationSetAccountEmailPrimary, s.handleSetAccountEmailPrimary, admin)
+	registerSudoOp(s, mgmt, contract.OperationVerifyAccountEmail, s.handleVerifyAccountEmail, admin)
+	registerSudoOp(s, mgmt, contract.OperationSetAccountEmailPrimary, s.handleSetAccountEmailPrimary, admin)
 	registerOp(mgmt, contract.OperationDeleteAccountEmail, s.handleDeleteAccountEmail, admin)
 	// Admin: instance-branding settings (name + icon)
 	s.registerAdminBodyOpHTTP(s.router, "PUT", "/api/prohibitorum/admin/settings", admin, s.handlePutInstanceNameHTTP)
@@ -997,7 +999,9 @@ func (s *Server) registerOperations() {
 	registerOpHTTP(s.router, "GET", "/api/prohibitorum/identity-providers/{slug}/tests/{id}", adminBrowserReq, s.handleOIDCTestGetHTTP)
 	s.registerAdminBodyOpHTTP(s.router, "POST", "/api/prohibitorum/identity-providers/{slug}/tests/{id}/complete", adminBrowserReq, s.handleOIDCTestCompleteHTTP)
 	s.registerAdminBodyOpHTTP(s.router, "POST", "/api/prohibitorum/identity-providers", admin, s.handleCreateIdentityProviderHTTP)
-	s.registerAdminBodyOpHTTP(s.router, "PUT", "/api/prohibitorum/identity-providers/{slug}", admin, s.handleUpdateIdentityProviderHTTP)
+	// A provider's configuration decides which upstream accounts sign in as
+	// the local accounts linked to it, so every edit takes sudo (PHB-200).
+	s.registerSudoOpHTTP(s.router, "PUT", "/api/prohibitorum/identity-providers/{slug}", admin, s.handleUpdateIdentityProviderHTTP)
 	s.registerAdminBodyOpHTTP(s.router, "POST", "/api/prohibitorum/identity-providers/rotate-secret", admin, s.handleRotateIdentityProviderSecretHTTP)
 	s.registerAdminBodyOpHTTP(s.router, "POST", "/api/prohibitorum/identity-providers/set-disabled", admin, s.handleSetIdentityProviderDisabledHTTP)
 	s.registerSudoOpHTTP(s.router, "POST", "/api/prohibitorum/identity-providers/delete", admin, s.handleDeleteIdentityProviderHTTP)

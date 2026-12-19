@@ -102,6 +102,9 @@ func (s *Server) handleAddAccountEmail(ctx context.Context, in *addAccountEmailI
 	if in.Body.Primary && !in.Body.Verified {
 		return nil, authErrToHuma(authn.ErrEmailNotVerifiedForPrimary())
 	}
+	if in.Body.Verified && !s.hasFreshSudo(sess) {
+		return nil, authErrToHuma(authn.ErrSudoRequired())
+	}
 	tx, err := s.beginMeEmailTx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("handleAddAccountEmail: begin tx: %w", err)
@@ -269,12 +272,17 @@ func (s *Server) handleDeleteAccountEmail(ctx context.Context, in *deleteAccount
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
-	row, err := s.queries.GetAccountEmail(ctx, db.GetAccountEmailParams{ID: in.EmailID, AccountID: in.ID})
+	row, err := tx.Queries().GetAccountEmail(ctx, db.GetAccountEmailParams{ID: in.EmailID, AccountID: in.ID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, authErrToHuma(authn.ErrEmailNotFound())
 		}
 		return nil, fmt.Errorf("handleDeleteAccountEmail: load: %w", err)
+	}
+	// Removing a verified address frees it for another account to claim as
+	// verified, so it takes sudo; an unverified one does not (PHB-205).
+	if row.VerifiedAt.Valid && !s.hasFreshSudo(sess) {
+		return nil, authErrToHuma(authn.ErrSudoRequired())
 	}
 	fallback, err := email.Remove(ctx, tx.Queries(), in.ID, in.EmailID, true)
 	if err != nil {

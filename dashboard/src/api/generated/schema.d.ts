@@ -1253,8 +1253,8 @@ export interface components {
             groups: components["schemas"]["InvitationGroupView"][] | null;
             requireLocalCredential: boolean;
             role: string;
-            token: string;
-            url: string;
+            token?: string;
+            url?: string;
             username?: string;
         };
         LaunchpadApp: {
