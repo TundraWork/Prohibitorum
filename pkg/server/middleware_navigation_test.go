@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -51,6 +52,23 @@ func TestNavigationMW(t *testing.T) {
 		}
 		return got.Location
 	}
+	// handedOff returns the held redirect's address and its cookie.
+	handedOff := func(t *testing.T, rr *httptest.ResponseRecorder) (string, *http.Cookie) {
+		t.Helper()
+		got := named(t, rr)
+		u, err := url.Parse(got)
+		if err != nil || u.Path != handoffPath || !validHandoffFlow(u.Query().Get(handoffFlowParam)) {
+			t.Fatalf("location = %q, want the handoff with a flow", got)
+		}
+		want := sessstore.CookieNameFor(cfg, sessstore.HandoffCookieName+"_"+u.Query().Get(handoffFlowParam))
+		for _, c := range rr.Result().Cookies() {
+			if c.Name == want {
+				return got, c
+			}
+		}
+		t.Fatalf("no %s cookie in %q", want, rr.Header().Values("Set-Cookie"))
+		return "", nil
+	}
 
 	t.Run("names a dashboard page a hop leads to", func(t *testing.T) {
 		for _, path := range []string{"/oauth/authorize?client_id=wiki", accountChooserContinuePath + "?ticket=c-1"} {
@@ -69,25 +87,17 @@ func TestNavigationMW(t *testing.T) {
 	t.Run("holds an application's callback for the browser, never naming its code", func(t *testing.T) {
 		store := kv.NewMemoryStore()
 		rr := serve(store, callback, http.MethodGet, "/oauth/authorize", follow)
-		if got := named(t, rr); got != handoffPath {
-			t.Fatalf("location = %q, want %q", got, handoffPath)
-		}
+		address, handoff := handedOff(t, rr)
 		if strings.Contains(rr.Body.String(), "c-secret") {
 			t.Fatalf("body names the code: %q", rr.Body.String())
 		}
-		var handoff *http.Cookie
-		for _, c := range rr.Result().Cookies() {
-			if c.Name == sessstore.CookieNameFor(cfg, sessstore.HandoffCookieName) {
-				handoff = c
-			}
-		}
-		if handoff == nil || !handoff.HttpOnly || handoff.Path != "/" {
+		if !handoff.HttpOnly || handoff.Path != "/" {
 			t.Fatalf("handoff cookie = %+v", handoff)
 		}
 
 		s := &Server{config: cfg, kvStore: store}
 		collect := func() *httptest.ResponseRecorder {
-			req := httptest.NewRequest(http.MethodGet, handoffPath, nil)
+			req := httptest.NewRequest(http.MethodGet, address, nil)
 			req.AddCookie(handoff)
 			rr := httptest.NewRecorder()
 			s.handleNavigationHandoff(rr, req)
@@ -106,10 +116,38 @@ func TestNavigationMW(t *testing.T) {
 
 	t.Run("refuses a handoff without its cookie", func(t *testing.T) {
 		s := &Server{config: cfg, kvStore: kv.NewMemoryStore()}
-		rr := httptest.NewRecorder()
-		s.handleNavigationHandoff(rr, httptest.NewRequest(http.MethodGet, handoffPath, nil))
-		if !strings.HasPrefix(rr.Header().Get("Location"), "/error?") {
-			t.Fatalf("Location = %q", rr.Header().Get("Location"))
+		for _, address := range []string{handoffPath, handoffPath + "?h=AAAAAAAAAAAA", handoffPath + "?h=x%3Bevil"} {
+			rr := httptest.NewRecorder()
+			s.handleNavigationHandoff(rr, httptest.NewRequest(http.MethodGet, address, nil))
+			if !strings.HasPrefix(rr.Header().Get("Location"), "/error?") {
+				t.Fatalf("%s: Location = %q", address, rr.Header().Get("Location"))
+			}
+		}
+	})
+
+	// Two hops answered before either handoff is loaded (two tabs signing in
+	// at once) each keep their own redirect (PHB-291).
+	t.Run("keeps two held redirects apart", func(t *testing.T) {
+		store := kv.NewMemoryStore()
+		s := &Server{config: cfg, kvStore: store}
+		first, firstCookie := handedOff(t, serve(store, callback, http.MethodGet, "/oauth/authorize", follow))
+		second, secondCookie := handedOff(t, serve(store, redirectingTo("https://other.example.org/cb?code=c-2"), http.MethodGet, "/oauth/authorize", follow))
+		if firstCookie.Name == secondCookie.Name {
+			t.Fatalf("both held redirects use cookie %s", firstCookie.Name)
+		}
+		for _, tc := range []struct {
+			address string
+			want    string
+		}{{second, "https://other.example.org/cb?code=c-2"}, {first, "https://app.example.org/cb?code=c-secret&state=s"}} {
+			req := httptest.NewRequest(http.MethodGet, tc.address, nil)
+			// The browser sends every cookie it holds.
+			req.AddCookie(firstCookie)
+			req.AddCookie(secondCookie)
+			rr := httptest.NewRecorder()
+			s.handleNavigationHandoff(rr, req)
+			if got := rr.Header().Get("Location"); got != tc.want {
+				t.Fatalf("%s: Location = %q, want %q", tc.address, got, tc.want)
+			}
 		}
 	})
 
@@ -121,9 +159,7 @@ func TestNavigationMW(t *testing.T) {
 			"https://id.example.com.evil.example/consent",
 		} {
 			rr := serve(kv.NewMemoryStore(), redirectingTo(location), http.MethodGet, "/oauth/authorize", follow)
-			if got := named(t, rr); got != handoffPath {
-				t.Fatalf("%s: location = %q, want the handoff", location, got)
-			}
+			handedOff(t, rr)
 		}
 	})
 

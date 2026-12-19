@@ -196,15 +196,18 @@ func ClearedSessionCookies(cfg *configx.Config) []*http.Cookie {
 }
 
 // HandoffCookieName carries the key of a redirect the dashboard asked a
-// protocol hop to hold for the browser (server navigationMW).
+// protocol hop to hold for the browser (server navigationMW). Each held
+// redirect has its own cookie, named HandoffCookieName_<flow>, so two hops
+// answered at once do not overwrite each other's key.
 const HandoffCookieName = "prohibitorum_handoff"
 
 // HandoffCookie is HttpOnly so the page that asked for the hop never learns
-// the key. Path is / as the __Host- name requires (CookieNameFor); Max-Age 60
-// mirrors the KV TTL and the handoff address clears it when it spends it.
-func HandoffCookie(cfg *configx.Config, value string) *http.Cookie {
+// the key. flow is the held redirect's public name, cookie-name safe. Path is
+// / as the __Host- name requires (CookieNameFor); Max-Age 60 mirrors the KV
+// TTL and the handoff address clears it when it spends it.
+func HandoffCookie(cfg *configx.Config, flow, value string) *http.Cookie {
 	return &http.Cookie{
-		Name:     CookieNameFor(cfg, HandoffCookieName),
+		Name:     CookieNameFor(cfg, HandoffCookieName+"_"+flow),
 		Value:    value,
 		Path:     "/",
 		HttpOnly: true,
@@ -214,9 +217,9 @@ func HandoffCookie(cfg *configx.Config, value string) *http.Cookie {
 	}
 }
 
-// ClearedHandoffCookie expires the handoff cookie.
-func ClearedHandoffCookie(cfg *configx.Config) *http.Cookie {
-	c := HandoffCookie(cfg, "")
+// ClearedHandoffCookie expires the handoff cookie of flow.
+func ClearedHandoffCookie(cfg *configx.Config, flow string) *http.Cookie {
+	c := HandoffCookie(cfg, flow, "")
 	c.MaxAge = -1
 	return c
 }
