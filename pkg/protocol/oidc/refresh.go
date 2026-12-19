@@ -97,12 +97,16 @@ type refreshFamily struct {
 	AbsoluteExpiresAt  time.Time `json:"absolute_expires_at"`
 	InactiveExpiresAt  time.Time `json:"inactive_expires_at"`
 	ClientID           string    `json:"client_id"`
-	AccountID          int32     `json:"account_id"`
-	SessionID          string    `json:"session_id"`
-	Scope              []string  `json:"scope"`
-	AuthTime           time.Time `json:"auth_time"`
-	AMR                []string  `json:"amr"`
-	ACR                string    `json:"acr"`
+	// ClientCreatedAt is oidc_client.created_at in microseconds: which
+	// instance of ClientID the family was issued to (familyIssuedTo). Zero on
+	// families issued before it was recorded.
+	ClientCreatedAt int64     `json:"client_created_at,omitempty"`
+	AccountID       int32     `json:"account_id"`
+	SessionID       string    `json:"session_id"`
+	Scope           []string  `json:"scope"`
+	AuthTime        time.Time `json:"auth_time"`
+	AMR             []string  `json:"amr"`
+	ACR             string    `json:"acr"`
 	// PATID is the personal access token the grant was issued to, or 0 for a
 	// browser login. The family lives only as long as that token does.
 	PATID int32 `json:"pat_id,omitempty"`
@@ -619,153 +623,31 @@ func (p *Provider) grantRefreshToken(w http.ResponseWriter, r *http.Request, cli
 		return
 	}
 
-	// Client binding (RFC 6749 §6): a refresh token presented by a client other
-	// than the one it was issued to is anomalous. The family is live (rotated or
-	// served an idempotent replay) — revoke the whole family (treat the mismatch
-	// as an attack) before refusing.
-
-	if fam.ClientID != client.ClientID {
-		_ = revokeFamily(ctx, p.kv, fam.FamilyID)
-		famAcctID := fam.AccountID
-		p.auditTokenEvent(ctx, r, audit.EventFail, &famAcctID, map[string]any{
-			"reason":    "code_client_mismatch",
-			"client_id": client.ClientID,
-		})
-		writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidGrant, "client mismatch")
-		return
-	}
-
-	// Re-check the account on every refresh: a disabled account's family must
-	// die so the long-lived grant cannot outlive the account's standing.
-	acct, err := p.queries.GetAccountByID(ctx, fam.AccountID)
+	// Every refusal revokes the whole family before answering, so the cut
+	// survives even though no token is issued; a failed lookup makes no
+	// decision and keeps it (familyStands).
+	standing, refusal, err := p.familyStands(ctx, fam, client)
 	if err != nil {
+		desc := "internal error"
+		var check *grantCheckError
+		if errors.As(err, &check) {
+			desc = check.desc
+		}
+		writeOIDCError(w, r, http.StatusInternalServerError, errCodeServerError, desc)
+		return
+	}
+	if refusal != nil {
 		_ = revokeFamily(ctx, p.kv, fam.FamilyID)
 		famAcctID := fam.AccountID
-		p.auditTokenEvent(ctx, r, audit.EventFail, &famAcctID, map[string]any{
-			"reason":    "account_deleted",
-			"client_id": client.ClientID,
-		})
-		writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidGrant, "account not found")
-		return
-	}
-	if acct.Disabled {
-		_ = revokeFamily(ctx, p.kv, fam.FamilyID)
-		acctID := acct.ID
-		p.auditTokenEvent(ctx, r, audit.EventFail, &acctID, map[string]any{
-			"reason":    "account_disabled",
-			"client_id": client.ClientID,
-		})
-		writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidGrant, "account disabled")
-		return
-	}
-
-	// Verify the originating session is still live. The KV entry is the
-	// authoritative live marker — PG session rows persist (soft-deleted) after
-	// revocation, so GetSession alone is insufficient. A revoked session
-	// (logout, admin revoke, revoke-all, recovery) kills the KV entry
-	// immediately, so this check observes it on the very next refresh.
-	if p.sessions != nil && fam.SessionID != "" {
-		live, lerr := p.sessions.IsSessionIDLive(ctx, fam.AccountID, fam.SessionID)
-		if lerr != nil {
-			// Transient KV error: preserve the family (no authorization
-			// decision was made).
-			writeOIDCError(w, r, http.StatusInternalServerError, errCodeServerError, "could not verify session")
-			return
+		detail := map[string]any{"reason": refusal.reason, "client_id": client.ClientID}
+		for k, v := range refusal.detail {
+			detail[k] = v
 		}
-		if !live {
-			_ = revokeFamily(ctx, p.kv, fam.FamilyID)
-			famAcctID := fam.AccountID
-			p.auditTokenEvent(ctx, r, audit.EventFail, &famAcctID, map[string]any{
-				"reason":    "session_revoked",
-				"client_id": client.ClientID,
-			})
-			writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidGrant, "originating session is no longer valid")
-			return
-		}
-	}
-
-	// A family issued to a personal access token ends with that token. As with
-	// the session check, a lookup failure makes no decision and keeps the family.
-	if fam.PATID != 0 {
-		ok, reason, perr := p.patStillGrants(ctx, fam.PATID, fam.AccountID, client.ClientID)
-		if perr != nil {
-			writeOIDCError(w, r, http.StatusInternalServerError, errCodeServerError, "could not verify personal access token")
-			return
-		}
-		if !ok {
-			_ = revokeFamily(ctx, p.kv, fam.FamilyID)
-			famAcctID := fam.AccountID
-			p.auditTokenEvent(ctx, r, audit.EventFail, &famAcctID, map[string]any{
-				"reason":    reason,
-				"client_id": client.ClientID,
-			})
-			writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidGrant, "personal access token is no longer valid for this application")
-			return
-		}
-	}
-
-	// Re-check per-app access on every refresh (RBAC): a grant that was revoked
-	// — directly, via the user's removal from an authorized group, or by the
-	// client being newly restricted — must NOT keep minting tokens off a
-	// long-lived refresh family. No admin bypass. Fail CLOSED on a predicate
-	// error (server_error, family preserved — we make no authorization claim).
-	// On denial: durably revoke the whole rotating family so the cut survives
-	// even though no new token is issued, then refuse with invalid_grant.
-	decision, accessErr := p.evaluateOIDCAccess(ctx, fam.AccountID, client.ClientID)
-	if accessErr != nil {
-		writeOIDCError(w, r, http.StatusInternalServerError, errCodeServerError, "could not evaluate access")
+		p.auditTokenEvent(ctx, r, refusal.event, &famAcctID, detail)
+		writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidGrant, refusal.desc)
 		return
 	}
-	if !decision.Allowed {
-		_ = revokeFamily(ctx, p.kv, fam.FamilyID) // durable cut: kill the rotating family
-		acctID := acct.ID
-		p.auditTokenEvent(ctx, r, audit.EventAccessDenied, &acctID, map[string]any{
-			"reason":    appAccessAuditReason(decision.Source),
-			"client_id": client.ClientID,
-		})
-		writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidGrant, "not authorized for this application")
-		return
-	}
-
-	// A granted identity:<slug> whose provider has been deleted can no longer be
-	// served from this grant: refuse with invalid_grant, revoking the family like
-	// every refusal above, so the application starts a new authorization. A
-	// provider re-created under the same slug before the next refresh is a
-	// recovery path, not a new grant, so the check is by slug only.
-	deletedSlug, idpErr := p.deletedIdentityProvider(ctx, fam.Scope)
-	if idpErr != nil {
-		writeOIDCError(w, r, http.StatusInternalServerError, errCodeServerError, "could not check identity providers")
-		return
-	}
-	if deletedSlug != "" {
-		_ = revokeFamily(ctx, p.kv, fam.FamilyID)
-		acctID := acct.ID
-		p.auditTokenEvent(ctx, r, audit.EventFail, &acctID, map[string]any{
-			"reason":    "identity_provider_deleted",
-			"client_id": client.ClientID,
-			"provider":  deletedSlug,
-		})
-		writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidGrant, "identity provider "+deletedSlug+" no longer exists")
-		return
-	}
-
-	// Serve only what the client is still allowed. A scope taken off the
-	// client is left out of the tokens; once openid or offline_access is gone
-	// the grant cannot be refreshed at all, so the family is revoked like
-	// every refusal above. This runs after the provider check so a deleted
-	// provider, whose scope deletion also takes off the client, is still
-	// named in the refusal.
-	scope := allowedGrantScope(fam.Scope, client.AllowedScopes)
-	if !refreshableScope(scope) {
-		_ = revokeFamily(ctx, p.kv, fam.FamilyID)
-		acctID := acct.ID
-		p.auditTokenEvent(ctx, r, audit.EventFail, &acctID, map[string]any{
-			"reason":    "scope_not_allowed",
-			"client_id": client.ClientID,
-		})
-		writeOIDCError(w, r, http.StatusBadRequest, errCodeInvalidGrant, "the client is no longer allowed to refresh this grant")
-		return
-	}
+	acct, decision, scope := standing.acct, standing.decision, standing.scope
 
 	now := time.Now()
 	accessToken, idToken, err := p.mintAccessAndIDTokens(ctx, acct, client, "" /*nonce*/, fam.SessionID, fam.ACR, fam.AMR, scope, decision.ExposedGroupSlugs(), fam.AuthTime, now)

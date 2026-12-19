@@ -83,7 +83,6 @@ type idTokenInput struct {
 	AvatarOrigin string // public origin for picture URL (may differ from Issuer)
 	Audience     string // client_id; single audience today
 	Subject      string // public subject computed from the client's current setting
-	AccountID    int32  // private local lookup key; never exposed by userinfo
 	ClaimAliases map[string]string
 	Nonce        string                     // optional; claim omitted if ""
 	ACR          string                     // optional; claim omitted if ""
@@ -121,8 +120,8 @@ func idTokenClaims(a db.Account, in idTokenInput) map[string]any {
 	if in.SID != "" {
 		c["sid"] = in.SID
 	}
-	if in.AccountID > 0 {
-		c[internalAccountIDClaim] = in.AccountID
+	if ref := subjectOf(a); ref != "" {
+		c[internalAccountClaim] = ref
 	}
 
 	if in.Nonce != "" {

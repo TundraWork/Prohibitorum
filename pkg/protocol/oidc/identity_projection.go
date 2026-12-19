@@ -18,7 +18,16 @@ const (
 	PrincipalSourceUsername      = "username"
 	PrincipalSourceVerifiedEmail = "verified_email"
 
-	internalAccountIDClaim = "urn:prohibitorum:account_id"
+	// internalAccountClaim names the account an ID or access token was
+	// issued for, whatever the client's principal source puts in sub, so the
+	// provider can find it again (userinfo, introspection, id_token_hint). It
+	// carries the account's oidc_subject, a random UUID: nothing about the
+	// account directory can be read from it.
+	internalAccountClaim = "urn:prohibitorum:account"
+	// legacyAccountIDClaim carried the sequential account id in tokens issued
+	// before internalAccountClaim; still read so those resolve until they
+	// lapse.
+	legacyAccountIDClaim = "urn:prohibitorum:account_id"
 )
 
 var (
@@ -29,7 +38,7 @@ var (
 var reservedClaimNames = map[string]struct{}{
 	"iss": {}, "sub": {}, "aud": {}, "exp": {}, "iat": {},
 	"auth_time": {}, "sid": {}, "amr": {}, "nonce": {},
-	"acr": {}, "at_hash": {}, "azp": {}, internalAccountIDClaim: {},
+	"acr": {}, "at_hash": {}, "azp": {}, internalAccountClaim: {}, legacyAccountIDClaim: {},
 	"identities": {},
 }
 
@@ -146,8 +155,18 @@ func applyClaimAliases(claims map[string]any, account db.Account, primaryEmail s
 	}
 }
 
-func internalAccountID(claims map[string]any) (int32, bool) {
-	value, ok := claims[internalAccountIDClaim]
+// namesAccount reports whether claims carry an account reference
+// accountFromTokenClaims can resolve without sub.
+func namesAccount(claims map[string]any) bool {
+	if s, _ := claims[internalAccountClaim].(string); s != "" {
+		return true
+	}
+	_, ok := legacyAccountID(claims)
+	return ok
+}
+
+func legacyAccountID(claims map[string]any) (int32, bool) {
+	value, ok := claims[legacyAccountIDClaim]
 	if !ok {
 		return 0, false
 	}
@@ -167,7 +186,14 @@ func internalAccountID(claims map[string]any) (int32, bool) {
 }
 
 func accountFromTokenClaims(ctx context.Context, q db.Querier, claims map[string]any) (db.Account, error) {
-	if accountID, ok := internalAccountID(claims); ok {
+	if ref, _ := claims[internalAccountClaim].(string); ref != "" {
+		var subject pgtype.UUID
+		if subject.Scan(ref) != nil {
+			return db.Account{}, errPrincipalUnavailable
+		}
+		return q.GetAccountByOIDCSubject(ctx, subject)
+	}
+	if accountID, ok := legacyAccountID(claims); ok {
 		return q.GetAccountByID(ctx, accountID)
 	}
 	sub, _ := claims["sub"].(string)

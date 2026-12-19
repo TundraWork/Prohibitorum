@@ -115,8 +115,8 @@ func (h *requireIdentityHarness) hint(t *testing.T, aud any, accountID int32) st
 	t.Helper()
 	token, err := h.p.signJWT(context.Background(), map[string]any{
 		"iss": testIssuer, "sub": "subject", "aud": aud,
-		internalAccountIDClaim: accountID,
-		"exp":                  time.Now().Add(-time.Hour).Unix(),
+		legacyAccountIDClaim: accountID,
+		"exp":                time.Now().Add(-time.Hour).Unix(),
 	}, "JWT")
 	if err != nil {
 		t.Fatal(err)

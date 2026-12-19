@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -52,6 +53,27 @@ type fakeEndpointQueries struct {
 	identities    []db.ListConfirmedIdentitiesForProvidersRow
 	identitiesErr error
 	identityCalls []db.ListConfirmedIdentitiesForProvidersParams
+
+	// revokedSessions answers GetSession as the real query does: a listed id
+	// is revoked (ErrNoRows). consent holds each "account/client" pair's
+	// granted scopes; absent is no consent.
+	revokedSessions map[string]bool
+	consent         map[string][]string
+}
+
+func (f *fakeEndpointQueries) GetSession(_ context.Context, id string) (db.Session, error) {
+	if f.revokedSessions[id] {
+		return db.Session{}, pgx.ErrNoRows
+	}
+	return db.Session{ID: id}, nil
+}
+
+func (f *fakeEndpointQueries) GetConsent(_ context.Context, arg db.GetConsentParams) ([]string, error) {
+	scopes, ok := f.consent[fmt.Sprintf("%d/%s", arg.AccountID, arg.ClientID)]
+	if !ok {
+		return nil, pgx.ErrNoRows
+	}
+	return scopes, nil
 }
 
 func (f *fakeEndpointQueries) ListConfirmedIdentitiesForProviders(_ context.Context, arg db.ListConfirmedIdentitiesForProvidersParams) ([]db.ListConfirmedIdentitiesForProvidersRow, error) {
@@ -68,9 +90,10 @@ func (f *fakeEndpointQueries) ListConfirmedIdentitiesForProviders(_ context.Cont
 	return rows, nil
 }
 
+// GetOIDCClient mirrors the real query, which leaves disabled clients out.
 func (f *fakeEndpointQueries) GetOIDCClient(_ context.Context, clientID string) (db.OidcClient, error) {
 	c, ok := f.clients[clientID]
-	if !ok {
+	if !ok || c.Disabled {
 		return db.OidcClient{}, pgx.ErrNoRows
 	}
 	return c, nil
@@ -193,15 +216,15 @@ func (h *endpointHarness) mintAccessToken(t *testing.T, sub, clientID, scope, jt
 func (h *endpointHarness) mintCurrentAccessToken(t *testing.T, sub, clientID, scope, jti string, exp time.Time) string {
 	t.Helper()
 	tok, err := h.p.signJWT(context.Background(), map[string]any{
-		"iss":                  testIssuer,
-		"sub":                  sub,
-		"aud":                  testIssuer,
-		"client_id":            clientID,
-		internalAccountIDClaim: 7,
-		"exp":                  exp.Unix(),
-		"iat":                  time.Now().Unix(),
-		"jti":                  jti,
-		"scope":                scope,
+		"iss":                testIssuer,
+		"sub":                sub,
+		"aud":                testIssuer,
+		"client_id":          clientID,
+		legacyAccountIDClaim: 7,
+		"exp":                exp.Unix(),
+		"iat":                time.Now().Unix(),
+		"jti":                jti,
+		"scope":              scope,
 	}, "at+jwt")
 	if err != nil {
 		t.Fatalf("mint current access token: %v", err)
@@ -276,7 +299,7 @@ func TestUserinfoUsesCurrentProjectionWithoutExposingInternalAccountID(t *testin
 	if body["sub"] != "alice" || body["login"] != "alice" {
 		t.Fatalf("current projection = %#v", body)
 	}
-	if _, exposed := body[internalAccountIDClaim]; exposed {
+	if _, exposed := body[legacyAccountIDClaim]; exposed {
 		t.Fatalf("private account claim exposed by userinfo: %#v", body)
 	}
 }

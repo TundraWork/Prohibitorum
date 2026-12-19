@@ -328,14 +328,15 @@ func (p *Provider) grantAuthorizationCode(w http.ResponseWriter, r *http.Request
 	var refreshToken string
 	if hasScope(scope, "offline_access") {
 		rt, fid, err := issueRefresh(ctx, p.kv, refreshFamily{
-			ClientID:  client.ClientID,
-			AccountID: acct.ID,
-			SessionID: ac.SessionID,
-			Scope:     scope,
-			AuthTime:  ac.AuthTime,
-			AMR:       ac.AMR,
-			ACR:       ac.ACR,
-			PATID:     ac.PATID,
+			ClientID:        client.ClientID,
+			ClientCreatedAt: client.CreatedAt.Time.UnixMicro(),
+			AccountID:       acct.ID,
+			SessionID:       ac.SessionID,
+			Scope:           scope,
+			AuthTime:        ac.AuthTime,
+			AMR:             ac.AMR,
+			ACR:             ac.ACR,
+			PATID:           ac.PATID,
 		}, p.refreshInactivityTTL(), p.refreshAbsoluteTTL())
 		if err != nil {
 			writeOIDCError(w, r, http.StatusInternalServerError, errCodeServerError, "could not issue refresh token")
@@ -386,15 +387,21 @@ func (p *Provider) mintAccessAndIDTokens(ctx context.Context, acct db.Account, c
 		return "", "", err
 	}
 	atClaims := map[string]any{
-		"iss":                  issuer,
-		"sub":                  subject,
-		"aud":                  issuer,
-		"client_id":            client.ClientID,
-		internalAccountIDClaim: acct.ID,
-		"exp":                  now.Add(p.accessTokenTTL()).Unix(),
-		"iat":                  now.Unix(),
-		"jti":                  jti,
-		"scope":                strings.Join(scope, " "),
+		"iss":                issuer,
+		"sub":                subject,
+		"aud":                issuer,
+		"client_id":          client.ClientID,
+		internalAccountClaim: subjectOf(acct),
+		"exp":                now.Add(p.accessTokenTTL()).Unix(),
+		"iat":                now.Unix(),
+		"jti":                jti,
+		"scope":              strings.Join(scope, " "),
+	}
+	// sid ties the token to the sign-in it came from: userinfo and
+	// introspection refuse it once that session is revoked. A token issued
+	// to a personal access token has none.
+	if sid != "" {
+		atClaims["sid"] = sid
 	}
 	accessToken, err := p.signJWT(ctx, atClaims, "at+jwt")
 	if err != nil {
@@ -416,7 +423,6 @@ func (p *Provider) mintAccessAndIDTokens(ctx context.Context, acct db.Account, c
 		AvatarOrigin: avatarOrigin,
 		Audience:     client.ClientID,
 		Subject:      subject,
-		AccountID:    acct.ID,
 		ClaimAliases: aliases,
 		PrimaryEmail: primaryEmail,
 		Nonce:        nonce,

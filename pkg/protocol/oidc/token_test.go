@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -55,6 +56,17 @@ type fakeTokenQueries struct {
 	patGranted   bool
 	patGrantsErr error
 	patLookups   int
+	// consent holds each "account/client" pair's granted scopes for a client
+	// that asks for consent; absent is no consent.
+	consent map[string][]string
+}
+
+func (f *fakeTokenQueries) GetConsent(_ context.Context, arg db.GetConsentParams) ([]string, error) {
+	scopes, ok := f.consent[fmt.Sprintf("%d/%s", arg.AccountID, arg.ClientID)]
+	if !ok {
+		return nil, pgx.ErrNoRows
+	}
+	return scopes, nil
 }
 
 func (f *fakeTokenQueries) GetLivePATByID(context.Context, int32) (db.PersonalAccessToken, error) {
