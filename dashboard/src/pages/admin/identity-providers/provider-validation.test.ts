@@ -274,7 +274,7 @@ describe("endpoints", () => {
       connection({ tokenAuthMethod: "none" }),
       {
         ...saved,
-        pkceMethod: "plain",
+        pkceMethod: "off",
       },
     );
     expect(problems.tokenAuthMethod).toBeDefined();

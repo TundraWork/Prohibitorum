@@ -342,7 +342,7 @@ func (c *Client) TokenEndpoint() string {
 }
 
 // AuthURL includes state and nonce in every mode. codeChallenge is the S256
-// digest or plain verifier supplied by the adapter; off omits all PKCE fields.
+// digest supplied by the adapter; off omits all PKCE fields.
 func (c *Client) AuthURL(state, nonce, codeChallenge string, extra ...oauth2.AuthCodeOption) string {
 	opts := make([]rp.AuthURLOpt, 0, 2+len(extra))
 	if c.pkceMethod != "off" {

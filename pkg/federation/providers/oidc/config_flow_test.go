@@ -16,7 +16,7 @@ import (
 
 func TestClientExplicitAuthenticationAndPKCEMatrix(t *testing.T) {
 	for _, auth := range []string{"client_secret_basic", "client_secret_post", "none"} {
-		for _, pkce := range []string{"S256", "plain", "off"} {
+		for _, pkce := range []string{"S256", "off"} {
 			if auth == "none" && pkce != "S256" {
 				continue
 			}
@@ -240,7 +240,7 @@ func TestAdapterCallbackUsesSnapshotAcrossProcesses(t *testing.T) {
 }
 
 func TestAdapterPKCEStateMatchesAuthorization(t *testing.T) {
-	for _, method := range []string{"S256", "plain", "off"} {
+	for _, method := range []string{"S256", "off"} {
 		t.Run(method, func(t *testing.T) {
 			c := testConfig(t)
 			c.ConfigurationMode = "manual"
@@ -277,10 +277,6 @@ func TestAdapterPKCEStateMatchesAuthorization(t *testing.T) {
 			case "off":
 				if _, ok := fields["codeVerifier"]; ok || challenge != "" {
 					t.Fatal("off stored or sent verifier")
-				}
-			case "plain":
-				if len(state.CodeVerifier) < 43 || challenge != state.CodeVerifier {
-					t.Fatal("plain challenge differs from verifier")
 				}
 			case "S256":
 				digest := sha256.Sum256([]byte(state.CodeVerifier))

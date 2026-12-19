@@ -317,7 +317,7 @@ export interface OidcProviderConfig {
     | "client_secret_post"
     | "none";
   /** A public client (`none`) must keep this at `S256`. */
-  pkceMethod: "S256" | "plain" | "off";
+  pkceMethod: "S256" | "off";
   /**
    * The sign-in response. Absent on providers saved before the setting
    * existed, and the server reads that as `code`.

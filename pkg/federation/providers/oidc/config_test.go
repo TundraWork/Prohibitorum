@@ -29,7 +29,11 @@ func TestConfigRejectsInvalidSchemaAndCombinations(t *testing.T) {
 			c["tokenAuthMethod"] = "client_secret_basic"
 		}},
 		{"manual discovery auth", func(c map[string]any) { c["configurationMode"] = "manual" }},
-		{"public plain", func(c map[string]any) { c["tokenAuthMethod"] = "none"; c["pkceMethod"] = "plain" }},
+		{"plain", func(c map[string]any) { c["pkceMethod"] = "plain" }},
+		{"off without ID token verification", func(c map[string]any) {
+			c["pkceMethod"] = "off"
+			c["endpoints"] = map[string]any{"authorization": nil, "token": nil, "userinfo": "https://issuer.example/userinfo", "jwks": "none"}
+		}},
 		{"public off", func(c map[string]any) { c["tokenAuthMethod"] = "none"; c["pkceMethod"] = "off" }},
 		{"null boolean", func(c map[string]any) { c["allowPrivateNetwork"] = nil }},
 		{"empty endpoint", func(c map[string]any) { c["endpoints"].(map[string]any)["token"] = "" }},

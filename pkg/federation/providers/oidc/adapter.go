@@ -192,9 +192,6 @@ func (a *Adapter) Begin(ctx context.Context, provider federationcore.Provider, b
 	}
 	challengeDigest := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(challengeDigest[:])
-	if config.PKCEMethod == "plain" {
-		challenge = verifier
-	}
 	if config.PKCEMethod == "off" {
 		challenge = ""
 	}
@@ -302,6 +299,12 @@ func (a *Adapter) Advance(ctx context.Context, provider federationcore.Provider,
 	// supported with email_verified defaulting to false, so
 	// requireVerifiedEmail keeps enforcing its gate instead of being skipped.
 	if tokens.IDToken == "" {
+		// Without PKCE only the ID token's nonce ties the code to this
+		// flow; a code exchanged without one may be someone else's.
+		if state.Resolved.PKCEMethod == "off" {
+			err := errors.New("federation/oidc: token response carries no id_token and PKCE is off")
+			return federationcore.AdvanceResult{}, federationcore.NewFailureWithCause(federationcore.FailureUpstreamNoIdentity, nil, err)
+		}
 		claims, err := client.UserInfoRaw(ctx, tokens.AccessToken, tokens.TokenType)
 		if err != nil {
 			return federationcore.AdvanceResult{}, federationcore.NewFailureWithCause(federationcore.FailureUpstreamNoIdentity, nil, err)
