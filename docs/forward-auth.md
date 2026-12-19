@@ -17,6 +17,8 @@ prohibitorum forward-auth-app create \
 
 Creates a public (PKCE) OIDC client with `redirect_uri = https://app.acme.io/.prohibitorum-forward-auth/callback`, consent disabled, flagged for forward-auth on `app.acme.io`.
 
+The host is a DNS name, stored lowercase without a trailing dot; anything else (a scheme, a port, a path, other characters) is refused with `invalid_forward_auth_host`, and a host another application already uses with `forward_auth_host_taken`. Verify reduces the `X-Forwarded-Host` it receives the same way (lowercase, no trailing dot, port dropped) before looking the application up, so every spelling of a name reaches the one application registered for it.
+
 **RBAC.** By default any logged-in user is allowed. To restrict:
 
 ```bash
@@ -106,7 +108,9 @@ Link users to:
 
     https://<protected-host>/.prohibitorum-forward-auth/sign_out
 
-Clears the per-domain cookie + session, bounces to Prohibitorum to terminate the SSO session, then returns the browser to the app. Forward-auth sessions on *other* protected domains remain valid while used and until their sliding lifetime expires (`forward_auth.session_ttl`, default 1h) or a live authorization check denies them.
+Clears the per-domain cookie + session, bounces to Prohibitorum to terminate the SSO session, then returns the browser to the app. Forward-auth sessions on *other* protected domains that were signed in through the same SSO session end with it.
+
+A forward-auth session lasts while the Prohibitorum session it was signed in through has not been revoked: signing out of Prohibitorum, ending that session on the Devices page, an administrator signing the account out everywhere, a reset, or a sign-in method change on the Security page (which ends the account's other sessions) ends it on every protected domain at the next request. An SSO session that merely expires does not end it; it lives out its own sliding lifetime. A forward-auth session also belongs to the application instance and host it was signed in for: an application deleted and created again under the same client ID, or moved to another host, starts without it.
 
 Followed from the app's own pages (a link, button or form, not an image or frame), the link signs out at once and returns to the app. In every other case (the link sits on another site or another host, the app's session has already expired, or the browser does not send `Sec-Fetch-*` headers) Prohibitorum first asks the user to confirm on its own page before it ends the SSO session.
 
@@ -271,17 +275,20 @@ Open the protected app URL; after login you should see the identity headers echo
 1. Browser → app.acme.io/foo
    Traefik ForwardAuth → GET https://auth.example.com/api/prohibitorum/forward-auth/verify
                          (Traefik forwards X-Forwarded-* + app.acme.io cookies)
-2. No/expired forward-auth cookie → 302 into Prohibitorum's OIDC login
+2. No/expired forward-auth cookie → 302 into Prohibitorum's OIDC login, with a
+   host-only login-binding cookie (`__Host-prohibitorum_forward_auth_login`,
+   five minutes) set on app.acme.io beside the redirect
    (on auth.example.com, where your Prohibitorum session lives; access is enforced here;
    a browser signed in to several accounts first picks one on the account chooser)
 3. → 302 app.acme.io/.prohibitorum-forward-auth/callback?code=…&state=…
-   Traefik routes that path to Prohibitorum, which plants a host-only
-   forward-auth cookie on app.acme.io and 302s back to /foo
+   Traefik routes that path to Prohibitorum, which checks the login-binding
+   cookie from step 2, plants a host-only forward-auth cookie on app.acme.io
+   and 302s back to /foo
 4. Browser → app.acme.io/foo → verify sees the cookie + live access → 200 + Remote-* headers
    Traefik forwards the request to the backend with those headers
 ```
 
 Endpoints:
 - **`GET /api/prohibitorum/forward-auth/verify`** — the ForwardAuth target: `200` + identity headers (allowed), `302` to login (unauthenticated), `400` (a request bound for login whose `X-Forwarded-Uri` is not empty and does not start with `/`, usually a proxy misconfiguration), or `403` (host not a registered forward-auth service).
-- **`/.prohibitorum-forward-auth/callback`** — routed by you on each protected domain to Prohibitorum; completes the OIDC exchange and sets the per-domain cookie.
+- **`/.prohibitorum-forward-auth/callback`** — routed by you on each protected domain to Prohibitorum; completes the OIDC exchange and sets the per-domain cookie. It finishes only in the browser holding the login-binding cookie verify set when it started the login, so a callback address that reaches anyone else (a shared link, a log) signs nobody in. Traefik passes a non-`2xx` verify answer, its `Set-Cookie` included, to the browser as it is; `addAuthCookiesToResponse` is not needed for it.
 - **`/.prohibitorum-forward-auth/sign_out`** — routed the same way; clears the per-domain cookie + session and `302`s to **`GET /api/prohibitorum/forward-auth/sso-logout`**, adding a single-use sign-out pass only when the app's own page navigates there (`Sec-Fetch-Site: same-origin`, `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`, no `Sec-Purpose`) with a live forward-auth session. sso-logout signs out at once only the account a valid pass names, and only when that account is signed in on the browser; with no account signed in it returns straight to the app, with `done=1` it returns without signing anyone out, and anything else goes to the confirmation page `/sign-out`. It redirects back only to a validated forward-auth host.

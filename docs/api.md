@@ -169,7 +169,9 @@ Stable policy errors include `group_slug_conflict` (409), `group_not_found` (404
 
 Rules evaluate current verified facts, not materialized membership: confirmed provider connections, usable passkeys, password-plus-confirmed-TOTP, qualifying federation identities, and usable avatars (any or user-uploaded). A disabled account fails before policy evaluation. Connection, credential, provider-state, or avatar changes affect the next request.
 
-The same app policy is enforced at OIDC authorization, authorization-code exchange, refresh, and userinfo; forward-auth cookie and PAT verification; SAML SP-/IdP-initiated SSO; launchpad enumeration; and PAT app enumeration. An authorization code must be redeemed by its issuing client with the same redirect URI and PKCE verifier. A refresh token can only be used by the client that owns its family. Token exchange re-evaluates live policy; policy denial returns OAuth `invalid_grant`. Refresh denial first revokes the entire family and then returns `invalid_grant`. Userinfo re-evaluates the app identified by the access token's `client_id` and returns bearer `invalid_token` if it is now denied.
+The same app policy is enforced at OIDC authorization, authorization-code exchange, refresh, and userinfo; forward-auth cookie and PAT verification; SAML SP-/IdP-initiated SSO; launchpad enumeration; and PAT app enumeration. An authorization code must be redeemed by its issuing client with the same redirect URI and PKCE verifier. A refresh token can only be used by the client that owns its family. Token exchange re-evaluates live policy; policy denial returns OAuth `invalid_grant`. Refresh denial first revokes the entire family and then returns `invalid_grant`. Userinfo re-evaluates the app identified by the access token's `client_id` and returns bearer `invalid_token` if it is now denied; introspection answers `{"active":false}` for the same token, and for a refresh token the next refresh would refuse.
+
+Refresh, userinfo and introspection apply one set of checks to a grant each time it is used. Besides the app policy: for a client with `require_consent`, the account must still consent to every scope served, so removing an application from Connected applications ends its refresh and access tokens; an access token whose sign-in session (`sid`) was revoked — by sign-out, by ending the session, or by an account-wide sign-out — is refused; userinfo answers only for an enabled client; and a refresh family belongs to the instance of the client it was issued to, so a client deleted and created again under the same `client_id` does not inherit it. Refusals are audited with their reason (`consent_withdrawn`, `session_revoked`, `client_replaced`, or the policy reason).
 
 When an allowed OIDC client grants `groups`, ID token and userinfo emit the sorted, deduplicated exposed slugs for that client only. A manual allow includes its exposed manual slug and every matching exposed rule slug; rule-based access includes every matching exposed rule slug. SAML emits the same app-local set only through an attribute-map `groups` source. Forward-auth emits it as `Remote-Groups`. A manual deny emits no credential or assertion, so it has no claims.
 
@@ -224,7 +226,11 @@ provider and that provider is still usable, and `requireLocalCredential` is
 true when the invitation demands it or the bound provider has sign-in off. A
 reset preview is
 `{"intent":"reset","target":{"username":"<username>","displayName":"<display name>"},"expiresAt":"<timestamp>"}`,
-naming the account that gets a new sign-in method. A reset whose target
+naming the account that gets a new sign-in method. Completing a reset, with a
+passkey or with a password and authenticator, removes every earlier local
+sign-in method — passkeys, password, authenticator and recovery codes — and
+ends the account's sessions; linked provider identities and personal access
+tokens stay. A reset whose target
 account cannot be read fails the preview. Both shapes also carry `atLimit`,
 true when this browser already holds the maximum number of accounts and the
 link's account is not one of them; completing the link would then be refused
@@ -440,7 +446,7 @@ A PAT carries exactly one `access` level; each includes the ones before it. A PA
 
 ### Calling the management API with a PAT
 
-Send the raw token in `X-Prohibitorum-PAT: prohibitorum_pat_<43 chars>` (no `Bearer` prefix; `Authorization` is not used for PATs). The header selects PAT authentication for every `/api/prohibitorum/` route except `/api/prohibitorum/forward-auth/*`, which applies the gateway rules to the same header. Once the header is present — even empty — the request is judged as a PAT request only and never falls back to a cookie. A value that is empty, repeated, lacks the `prohibitorum_pat_` prefix, or contains whitespace or a comma inside it returns `401 pat_invalid` (spaces around the value are removed by the HTTP server before the check); so does an unknown, expired or revoked token, or one whose owner no longer exists. A disabled owner returns `403 account_disabled`. If the token or its owner cannot be looked up because the database is unavailable, the response is `500 server_error`, not `pat_invalid`. `last_used_at` is updated only when the route serves the request (a response below 400), and audit events caused by the token carry `pat_id` in `detail`.
+Send the raw token in `X-Prohibitorum-PAT: prohibitorum_pat_<43 chars>` (no `Bearer` prefix; `Authorization` is not used for PATs). The header selects PAT authentication for every `/api/prohibitorum/` route except `/api/prohibitorum/forward-auth/*`, which applies the gateway rules to the same header. Once the header is present — even empty — the request is judged as a PAT request only and never falls back to a cookie. A value that is empty, repeated, lacks the `prohibitorum_pat_` prefix, or contains whitespace or a comma inside it returns `401 pat_invalid` (spaces around the value are removed by the HTTP server before the check); so does an unknown, expired or revoked token, or one whose owner no longer exists. A disabled owner returns `403 account_disabled`; disabling an account also revokes all of its tokens, so none works again when it is enabled. If the token or its owner cannot be looked up because the database is unavailable, the response is `500 server_error`, not `pat_invalid`. `last_used_at` is updated only when the route serves the request (a response below 400), and audit events caused by the token carry `pat_id` in `detail`.
 
 | Code | Status | When |
 |------|--------|------|
@@ -722,6 +728,17 @@ for `PROHIBITORUM_AUTH_SUDO_TTL` (default `30m`). Reading the status does not ex
 `fresh` to avoid requesting another step-up while a grant is still valid.
 Every protected endpoint continues to check the grant server-side; the status
 response is not a credential and is not cached as one.
+
+### Signing out other sessions
+
+Each change on the first list below — a passkey removed, the password or
+authenticator set, replaced or removed, recovery codes replaced, an identity
+unlinked — ends every other session of the account once it is saved, and
+signing in with a recovery code ends every earlier one. `POST
+/me/sessions/revoke-others` does the same on request, without sudo, and
+answers `{"revoked": <count>}`. What a session signed in to ends with it: its
+forward-auth sessions, access tokens and refresh tokens. Personal access
+tokens are not affected.
 
 ### Which actions need sudo
 

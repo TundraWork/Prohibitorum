@@ -229,7 +229,7 @@ Public clients (no secret) always require PKCE, and PKCE is **S256-only** everyw
 
 ### Access token shape (RFC 9068)
 
-Access tokens are signed JWTs with `typ: at+jwt`; resource servers MUST reject any other `typ`. Claims: `iss`, `sub`, `aud` (the issuer), `exp`, `iat`, `jti`, `client_id`, `scope`. Revocation writes the token's `jti` to `revoked_jti`. Self-validating resource servers should consult `/oauth/introspect` (or a `revoked_jti` snapshot) when a token's identity matters more than its claims.
+Access tokens are signed JWTs with `typ: at+jwt`; resource servers MUST reject any other `typ`. Claims: `iss`, `sub`, `aud` (the issuer), `exp`, `iat`, `jti`, `client_id`, `scope`, and `sid` when the token comes from a sign-in session. Introspection reports a token inactive once its sign-in session is revoked, the user withdraws consent or the application's access policy no longer admits the account; a token verified locally stays valid until `exp`. Revocation writes the token's `jti` to `revoked_jti`. Self-validating resource servers should consult `/oauth/introspect` (or a `revoked_jti` snapshot) when a token's identity matters more than its claims.
 
 ### Library recommendations
 
