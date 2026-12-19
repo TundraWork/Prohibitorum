@@ -422,6 +422,18 @@ func TestSendLimits(t *testing.T) {
 		t.Error("6th cross-account address send allowed")
 	}
 
+	// Case variants of one address share the cross-account bucket: five
+	// accounts each claiming a different spelling use it up (PHB-242).
+	variants := []string{"Case@lim.test", "cASE@lim.test", "CASE@LIM.TEST", "case@Lim.Test", "CaSe@lim.test"}
+	for i, v := range variants {
+		if _, ok := limits.AllowCodeSend(ctx, int32(500+i), int64(500+i), v); !ok {
+			t.Fatalf("variant send %d refused", i)
+		}
+	}
+	if _, ok := limits.AllowCodeSend(ctx, 599, 599, "case@lim.test"); ok {
+		t.Error("6th send to a case variant of one address allowed")
+	}
+
 	// test mail: 5 per minute per admin
 	for i := range 5 {
 		if _, ok := limits.AllowTestMail(ctx, 55); !ok {

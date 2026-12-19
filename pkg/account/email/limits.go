@@ -9,6 +9,7 @@ package email
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	limiter "github.com/ulule/limiter/v3"
@@ -80,8 +81,11 @@ const (
 )
 
 // AllowCodeSend checks and consumes all three code-send buckets. On refusal
-// it returns the duration after which the tightest bucket resets.
-func (l *SendLimits) AllowCodeSend(ctx context.Context, accountID int32, emailID int64, addressLower string) (time.Duration, bool) {
+// it returns the duration after which the tightest bucket resets. The address
+// bucket is shared by every account and keyed by the case-folded address,
+// the same folding as account_email_verified_address_uidx, so case variants
+// of one mailbox draw on one budget whatever the caller passes.
+func (l *SendLimits) AllowCodeSend(ctx context.Context, accountID int32, emailID int64, address string) (time.Duration, bool) {
 	type bucket struct {
 		lim  *limiter.Limiter
 		key  string
@@ -90,7 +94,7 @@ func (l *SendLimits) AllowCodeSend(ctx context.Context, accountID int32, emailID
 	buckets := []bucket{
 		{l.cooldown, fmt.Sprintf("%s%d", cooldownKeyPrefix, emailID), "cooldown"},
 		{l.account, fmt.Sprintf("%s%d", accountKeyPrefix, accountID), "account"},
-		{l.address, addressKeyPrefix + addressLower, "address"},
+		{l.address, addressKeyPrefix + strings.ToLower(address), "address"},
 	}
 	// Check everything first, then consume, so a refusal doesn't burn the
 	// buckets that still had room.
