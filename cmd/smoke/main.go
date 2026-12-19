@@ -2070,6 +2070,10 @@ func main() {
 		pathConfig["displayNameClaim"] = "ident.display_name"
 		pathConfig["emailClaim"] = "contacts.0.email"
 		pathConfig["pictureClaim"] = "avatar.large"
+		// email_verified speaks only for the standard email claim, so an
+		// address read through a path is unverified (PHB-214): this provider
+		// cannot require a verified one.
+		pathConfig["requireVerifiedEmail"] = false
 		if _, err := seedUpstreamIDP(dek, pathSlug, "Mock OP (claim paths)", opTS.URL, "test-client", "test-client-secret", "auto_provision", nil, true, true); err != nil {
 			log.Fatalf("seed %s: %v", pathSlug, err)
 		}
@@ -2117,8 +2121,11 @@ func main() {
 		if pathView.Username != "pathuser" || pathView.DisplayName != "Path User" {
 			log.Fatalf("claim-path identity = %q/%q, want pathuser/Path User from nested claims", pathView.Username, pathView.DisplayName)
 		}
-		if pathView.Email != "path-nested@example.com" {
-			log.Fatalf("claim-path email = %q, want path-nested@example.com from contacts.0.email", pathView.Email)
+		// The address read from contacts.0.email is unverified (PHB-214), so
+		// the account gets no verified address to show here; it is kept on
+		// the identity, checked below.
+		if pathView.Email != "" {
+			log.Fatalf("claim-path email = %q, want none: an address from contacts.0.email is unverified", pathView.Email)
 		}
 		if _, err := pathClient.confirmPost(); err != nil {
 			log.Fatalf("claim-path confirm POST: %v", err)
@@ -2129,6 +2136,25 @@ func main() {
 		}
 		if pathMe.Username != "pathuser" {
 			log.Fatalf("claim-path account username = %q", pathMe.Username)
+		}
+		{
+			db, err := pgx.Connect(context.Background(), os.Getenv("PROHIBITORUM_DATABASE_URL"))
+			if err != nil {
+				log.Fatal(err)
+			}
+			var verified int
+			if err := db.QueryRow(context.Background(), "SELECT count(*) FROM account_email WHERE lower(address)='path-nested@example.com' AND verified_at IS NOT NULL").Scan(&verified); err != nil {
+				log.Fatal(err)
+			}
+			var upstreamEmail string
+			if err := db.QueryRow(context.Background(), "SELECT coalesce(upstream_email,'') FROM account_identity WHERE upstream_sub='path-user-1'").Scan(&upstreamEmail); err != nil {
+				log.Fatal(err)
+			}
+			_ = db.Close(context.Background())
+			if verified != 0 || upstreamEmail != "path-nested@example.com" {
+				log.Fatalf("claim-path: verified rows=%d identity email=%q, want 0 and path-nested@example.com from contacts.0.email", verified, upstreamEmail)
+			}
+			log.Printf("  address from contacts.0.email read through the path and kept unverified (PHB-214) ✓")
 		}
 		// /me.avatarUrl is the served /avatar/<subject> URL, not the upstream
 		// one; upstream inheritance is proven by the active source being this
@@ -5627,6 +5653,18 @@ func main() {
 			log.Fatalf("avatar: PUT /me/avatar: want 204, got %d (body=%s)", resp.StatusCode, body)
 		}
 		log.Printf("  PUT /me/avatar → 204 ✓")
+		// The hardening probe re-applied this account's selection, which
+		// counts as a pick, so the upload does not take effect on its own;
+		// choose it. (That selection was "none": unlinking mockop earlier
+		// removed the avatar inherited from it, PHB-247.)
+		sel, err := c.putJSONRaw("/api/prohibitorum/me/avatar/selection", map[string]string{"source": "user"})
+		if err != nil {
+			log.Fatalf("avatar: select the upload: %v", err)
+		}
+		sel.Body.Close()
+		if sel.StatusCode != http.StatusNoContent {
+			log.Fatalf("avatar: select the upload: want 204, got %d", sel.StatusCode)
+		}
 	}
 
 	step("avatar 2/4 — GET /avatar/{subject} (public, unauthenticated) → 200 image/webp + ETag")

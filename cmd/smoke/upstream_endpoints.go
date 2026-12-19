@@ -22,9 +22,11 @@ func smokeUpstreamEndpoints(base, issuer string, op *mockop.Server, dek []byte) 
 	}
 	defer conn.Close(ctx)
 	for i, mode := range []struct{ auth, pkce, configuration string }{
-		{"client_secret_basic", "S256", "manual"}, {"client_secret_basic", "plain", "manual"}, {"client_secret_basic", "off", "manual"},
-		{"client_secret_post", "S256", "manual"}, {"client_secret_post", "plain", "manual"}, {"client_secret_post", "off", "manual"},
-		{"none", "S256", "manual"}, {"client_secret_post", "plain", "discovery"},
+		// PKCE plain is not a method any more, and off relies on the ID
+		// token's nonce, so every mode here verifies one (PHB-271).
+		{"client_secret_basic", "S256", "manual"}, {"client_secret_basic", "off", "manual"},
+		{"client_secret_post", "S256", "manual"}, {"client_secret_post", "off", "manual"},
+		{"none", "S256", "manual"}, {"client_secret_post", "off", "discovery"},
 	} {
 		slug := fmt.Sprintf("endpoint-mode-%d", i)
 		if _, err := seedUpstreamIDP(dek, slug, slug, issuer, "endpoint-client", "secret", "auto_provision", nil, true, true); err != nil {
