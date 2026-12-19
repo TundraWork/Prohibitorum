@@ -25,6 +25,20 @@ func (q *Queries) DeleteConsent(ctx context.Context, arg DeleteConsentParams) er
 	return err
 }
 
+const deleteConsentsByClient = `-- name: DeleteConsentsByClient :execrows
+DELETE FROM oidc_consent WHERE client_id = $1
+`
+
+// Drops every consent to one client, when the client starts sending its codes
+// to a host the consenting users were never shown (PHB-226).
+func (q *Queries) DeleteConsentsByClient(ctx context.Context, clientID string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteConsentsByClient, clientID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getConsent = `-- name: GetConsent :one
 SELECT granted_scopes FROM oidc_consent
 WHERE account_id = $1 AND client_id = $2

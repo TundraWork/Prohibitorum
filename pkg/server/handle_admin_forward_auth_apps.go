@@ -268,6 +268,23 @@ func (s *Server) handleUpdateForwardAuthAppHTTP(w http.ResponseWriter, r *http.R
 		writeAuthErr(w, err)
 		return
 	}
+	// A forward-auth app never shows a consent screen, so where it sends its
+	// codes is the admin's decision (PHB-220).
+	if !callerIsAdmin(r.Context()) {
+		existing, err := s.queries.GetForwardAuthAppByID(r.Context(), clientID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				writeAuthErr(w, authn.ErrClientNotFound())
+				return
+			}
+			writeAuthErr(w, fmt.Errorf("handleUpdateForwardAuthApp: lookup: %w", err))
+			return
+		}
+		if existing.ForwardAuthHost.String != host {
+			writeAuthErr(w, authn.ErrPermissionDenied())
+			return
+		}
+	}
 
 	row, err := s.queries.UpdateForwardAuthApp(r.Context(), db.UpdateForwardAuthAppParams{
 		ClientID:        clientID,

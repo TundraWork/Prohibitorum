@@ -360,6 +360,16 @@ func (s *Server) handleUpdateOIDCApplicationHTTP(w http.ResponseWriter, r *http.
 		requirePKCE = *body.RequirePkce
 	}
 
+	// Skipping the consent screen, and where an application that skips it
+	// sends its codes, are the admin's decisions (PHB-220).
+	if !callerIsAdmin(r.Context()) {
+		if body.RequireConsent != existing.RequireConsent ||
+			(!existing.RequireConsent && !sameURISet(existing.RedirectUris, body.RedirectURIs)) {
+			writeAuthErr(w, authn.ErrPermissionDenied())
+			return
+		}
+	}
+
 	// Validate launchUrl BEFORE the update. This is an all-or-nothing PUT: if the
 	// URL were rejected after UpdateOIDCClient had already run, the client would
 	// keep its new display name, scopes and disabled flag while launchUrl stayed
@@ -390,7 +400,16 @@ func (s *Server) handleUpdateOIDCApplicationHTTP(w http.ResponseWriter, r *http.
 	if len(scopes) == 0 {
 		scopes = []string{"openid", "profile"}
 	}
-	c, err := s.queries.UpdateOIDCClient(r.Context(), db.UpdateOIDCClientParams{
+	// The update, the launch URL and dropping the consents are one write: a
+	// consent given for the old hosts must not outlive a committed host change.
+	tx, err := s.dbPool.Begin(r.Context())
+	if err != nil {
+		writeAuthErr(w, fmt.Errorf("handleUpdateOIDCApplication: begin tx: %w", err))
+		return
+	}
+	defer tx.Rollback(r.Context()) //nolint:errcheck
+	qtx := s.queries.WithTx(tx)
+	c, err := qtx.UpdateOIDCClient(r.Context(), db.UpdateOIDCClientParams{
 		ClientID:               clientID,
 		DisplayName:            body.DisplayName,
 		RedirectUris:           body.RedirectURIs,
@@ -409,13 +428,26 @@ func (s *Server) handleUpdateOIDCApplicationHTTP(w http.ResponseWriter, r *http.
 		return
 	}
 
-	if err := s.queries.SetOIDCClientLaunchURL(r.Context(), db.SetOIDCClientLaunchURLParams{
+	if err := qtx.SetOIDCClientLaunchURL(r.Context(), db.SetOIDCClientLaunchURLParams{
 		ClientID: clientID, LaunchUrl: launchURL,
 	}); err != nil {
 		writeAuthErr(w, fmt.Errorf("handleUpdateOIDCApplication: set launch url: %w", err))
 		return
 	}
 	c.LaunchUrl = launchURL // reflect in the response view
+	// A consent names the host the codes go to; a new host is asked for again
+	// (PHB-226).
+	var consentsRevoked int64
+	if addsHost(existing.RedirectUris, body.RedirectURIs) {
+		if consentsRevoked, err = qtx.DeleteConsentsByClient(r.Context(), clientID); err != nil {
+			writeAuthErr(w, fmt.Errorf("handleUpdateOIDCApplication: drop consents: %w", err))
+			return
+		}
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		writeAuthErr(w, fmt.Errorf("handleUpdateOIDCApplication: commit: %w", err))
+		return
+	}
 
 	sess := authn.SessionFromContext(r.Context())
 	var actorID *int32
@@ -426,7 +458,7 @@ func (s *Server) handleUpdateOIDCApplicationHTTP(w http.ResponseWriter, r *http.
 		AccountID: actorID,
 		Factor:    audit.FactorOIDCClient,
 		Event:     audit.EventUpdate,
-		Detail:    map[string]any{"client_id": clientID, "require_pkce": c.RequirePkce},
+		Detail:    map[string]any{"client_id": clientID, "require_pkce": c.RequirePkce, "consents_revoked": consentsRevoked},
 	})
 
 	view := oidcApplicationView(c)

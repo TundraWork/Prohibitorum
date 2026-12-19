@@ -90,6 +90,9 @@ type Querier interface {
 	DeleteAuthThrottleForAccount(ctx context.Context, accountID int32) error
 	DeleteAvatarSource(ctx context.Context, arg DeleteAvatarSourceParams) error
 	DeleteConsent(ctx context.Context, arg DeleteConsentParams) error
+	// Drops every consent to one client, when the client starts sending its codes
+	// to a host the consenting users were never shown (PHB-226).
+	DeleteConsentsByClient(ctx context.Context, clientID string) (int64, error)
 	// Owner-scoped delete: zero rows affected means the id doesn't match an owned
 	// credential; handlers map that to credential_not_found.
 	DeleteCredentialByID(ctx context.Context, arg DeleteCredentialByIDParams) (int64, error)
@@ -103,6 +106,9 @@ type Querier interface {
 	DeletePasswordCredential(ctx context.Context, accountID int32) error
 	DeleteSAMLAppGroup(ctx context.Context, arg DeleteSAMLAppGroupParams) (int64, error)
 	DeleteSAMLConsent(ctx context.Context, arg DeleteSAMLConsentParams) error
+	// Drops every consent to one SP, when its assertions go to a new ACS host or
+	// carry attributes the consenting users were never shown (PHB-226).
+	DeleteSAMLConsentsBySP(ctx context.Context, spID int64) (int64, error)
 	DeleteSAMLSP(ctx context.Context, id int64) (int64, error)
 	DeleteSAMLSPACSByID(ctx context.Context, spID int64) error
 	DeleteSAMLSPKeysByID(ctx context.Context, spID int64) error

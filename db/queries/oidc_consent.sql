@@ -23,3 +23,8 @@ ORDER BY oc.display_name;
 UPDATE oidc_consent
 SET granted_scopes = array_remove(granted_scopes, sqlc.arg(scope)::text)
 WHERE sqlc.arg(scope)::text = ANY(granted_scopes);
+
+-- name: DeleteConsentsByClient :execrows
+-- Drops every consent to one client, when the client starts sending its codes
+-- to a host the consenting users were never shown (PHB-226).
+DELETE FROM oidc_consent WHERE client_id = $1;

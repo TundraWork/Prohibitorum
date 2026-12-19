@@ -18,3 +18,8 @@ FROM saml_consent sc
 JOIN saml_sp sp ON sp.id = sc.sp_id
 WHERE sc.account_id = $1
 ORDER BY sp.display_name;
+
+-- name: DeleteSAMLConsentsBySP :execrows
+-- Drops every consent to one SP, when its assertions go to a new ACS host or
+-- carry attributes the consenting users were never shown (PHB-226).
+DELETE FROM saml_consent WHERE sp_id = $1;
