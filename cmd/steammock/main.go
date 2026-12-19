@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"time"
 )
 
 const steamID = "76561198000000001"
@@ -93,13 +94,19 @@ func handleCheckidSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := u.Query()
+	// The positive assertion Steam sends: every id_res field, with
+	// op_endpoint naming the endpoint this request reached and the same
+	// signed list Steam uses.
 	q.Set("openid.ns", "http://specs.openid.net/auth/2.0")
 	q.Set("openid.mode", "id_res")
+	q.Set("openid.op_endpoint", "http://"+r.Host+"/openid/login")
 	q.Set("openid.return_to", returnTo)
 	q.Set("openid.claimed_id", claimedID)
 	q.Set("openid.identity", claimedID)
+	q.Set("openid.response_nonce", time.Now().UTC().Format(time.RFC3339)+"mock")
+	q.Set("openid.assoc_handle", "1234567890")
 	q.Set("openid.sig", "mocksig")
-	q.Set("openid.signed", "mode,claimed_id,identity,return_to")
+	q.Set("openid.signed", "signed,op_endpoint,claimed_id,identity,return_to,response_nonce,assoc_handle")
 	u.RawQuery = q.Encode()
 
 	log.Printf("steammock: checkid_setup → 302 %s", u.String())

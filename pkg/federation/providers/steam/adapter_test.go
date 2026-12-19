@@ -255,15 +255,8 @@ func TestSteamHTTPFlowThroughFederationService(t *testing.T) {
 		FlowID: begin.FlowID, BrowserToken: begin.BrowserToken,
 		ProviderSlug: providerSlug, Protocol: Protocol, CallbackRoute: federationcore.CallbackRoutePublic,
 		Input: federationcore.ActionInput{
-			Kind: federationcore.ActionRedirect,
-			Params: url.Values{
-				"openid.mode":       {"id_res"},
-				"openid.return_to":  {returnTo},
-				"openid.claimed_id": {claimedID},
-				"openid.identity":   {claimedID},
-				"openid.signed":     {"mode,return_to,claimed_id,identity"},
-				"openid.sig":        {"signature"},
-			},
+			Kind:   federationcore.ActionRedirect,
+			Params: validParams(returnTo, claimedID),
 		},
 	})
 	if err != nil {

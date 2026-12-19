@@ -39,15 +39,28 @@ func steamMock(t *testing.T, valid bool) (*httptest.Server, func()) {
 	return srv, func() { srv.Close(); restore() }
 }
 
+// validParams is a complete id_res callback for returnTo, as Steam sends it:
+// the return_to parameters plus every id_res field. Call it after steamMock so
+// op_endpoint names the mock.
 func validParams(returnTo, claimedID string) url.Values {
-	return url.Values{
-		"openid.mode":       {"id_res"},
-		"openid.return_to":  {returnTo},
-		"openid.claimed_id": {claimedID},
-		"openid.identity":   {claimedID},
-		"openid.sig":        {"whatever"},
-		"openid.signed":     {"mode,return_to,claimed_id,identity"},
+	p := url.Values{
+		"openid.ns":             {nsOpenID2},
+		"openid.mode":           {"id_res"},
+		"openid.op_endpoint":    {loginEndpoint},
+		"openid.return_to":      {returnTo},
+		"openid.claimed_id":     {claimedID},
+		"openid.identity":       {claimedID},
+		"openid.response_nonce": {"2026-12-19T00:00:00Zabc"},
+		"openid.assoc_handle":   {"1234567890"},
+		"openid.sig":            {"whatever"},
+		"openid.signed":         {"signed,op_endpoint,claimed_id,identity,return_to,response_nonce,assoc_handle"},
 	}
+	if u, err := url.Parse(returnTo); err == nil {
+		for k, v := range u.Query() {
+			p[k] = v
+		}
+	}
+	return p
 }
 
 func TestVerify(t *testing.T) {
@@ -107,7 +120,7 @@ func TestVerify(t *testing.T) {
 		_, done := steamMock(t, true)
 		defer done()
 		p := validParams(rt, good)
-		p.Set("openid.signed", "mode,return_to") // identity fields absent
+		p.Set("openid.signed", "op_endpoint,return_to,response_nonce,assoc_handle") // identity fields absent
 		if _, err := Verify(context.Background(), http.DefaultClient, p, rt); err == nil {
 			t.Fatal("expected error when openid.signed omits claimed_id/identity")
 		}
@@ -117,9 +130,89 @@ func TestVerify(t *testing.T) {
 		_, done := steamMock(t, true)
 		defer done()
 		p := validParams(rt, good)
-		p.Set("openid.signed", "mode,return_to,claimed_id") // identity absent
+		p.Set("openid.signed", "op_endpoint,claimed_id,return_to,response_nonce,assoc_handle") // identity absent
 		if _, err := Verify(context.Background(), http.DefaultClient, p, rt); err == nil {
 			t.Fatal("expected error when openid.signed omits identity")
+		}
+	})
+}
+
+// TestVerifyRejectsSplitAssertion covers PHB-239: Steam must check the same
+// single value the RP then trusts, so a callback that could be read two ways
+// is refused before Steam is asked, and Steam only ever sees the id_res fields.
+func TestVerifyRejectsSplitAssertion(t *testing.T) {
+	const rt = "https://idp.example.com/cb?state=abc"
+	const attacker = "https://steamcommunity.com/openid/id/76561198000000001"
+	const victim = "https://steamcommunity.com/openid/id/76561198000000002"
+
+	var checks []url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		checks = append(checks, r.PostForm)
+		_, _ = w.Write([]byte("ns:http://specs.openid.net/auth/2.0\nis_valid:true\n"))
+	}))
+	defer srv.Close()
+	defer SetEndpoints(srv.URL, srv.URL)()
+
+	cases := map[string]func(url.Values){
+		"repeated claimed_id": func(p url.Values) {
+			p["openid.claimed_id"] = []string{victim, attacker}
+			p["openid.identity"] = []string{victim, attacker}
+		},
+		"PHP-style alias": func(p url.Values) {
+			p.Set("openid.claimed_id", victim)
+			p.Set("openid.identity", victim)
+			p.Set("openid_claimed_id", attacker)
+		},
+		"unknown openid field":   func(p url.Values) { p.Set("openid.ext1.value", "x") },
+		"repeated state":         func(p url.Values) { p["state"] = []string{"abc", "abc"} },
+		"foreign state":          func(p url.Values) { p.Set("state", "other") },
+		"identity differs":       func(p url.Values) { p.Set("openid.identity", victim) },
+		"foreign op_endpoint":    func(p url.Values) { p.Set("openid.op_endpoint", "https://evil.example/openid/login") },
+		"wrong ns":               func(p url.Values) { p.Set("openid.ns", "http://openid.net/signon/1.1") },
+		"missing response_nonce": func(p url.Values) { p.Del("openid.response_nonce") },
+		"nonce not signed":       func(p url.Values) { p.Set("openid.signed", "op_endpoint,claimed_id,identity,return_to,assoc_handle") },
+		"op_endpoint not signed": func(p url.Values) {
+			p.Set("openid.signed", "claimed_id,identity,return_to,response_nonce,assoc_handle")
+		},
+		"return_to not signed": func(p url.Values) {
+			p.Set("openid.signed", "op_endpoint,claimed_id,identity,response_nonce,assoc_handle")
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			checks = nil
+			p := validParams(rt, attacker)
+			mutate(p)
+			if id, err := Verify(context.Background(), http.DefaultClient, p, rt); err == nil {
+				t.Fatalf("accepted as %q", id)
+			}
+			if len(checks) != 0 {
+				t.Fatalf("Steam was asked about a callback that should have been refused: %v", checks)
+			}
+		})
+	}
+
+	t.Run("Steam sees only the checked fields", func(t *testing.T) {
+		checks = nil
+		id, err := Verify(context.Background(), http.DefaultClient, validParams(rt, attacker), rt)
+		if err != nil || id != "76561198000000001" {
+			t.Fatalf("id=%q err=%v", id, err)
+		}
+		if len(checks) != 1 {
+			t.Fatalf("check_authentication calls = %d", len(checks))
+		}
+		got := checks[0]
+		if len(got) != len(idResFields) {
+			t.Fatalf("check_authentication fields = %v", got)
+		}
+		for _, field := range idResFields {
+			if len(got[field]) != 1 {
+				t.Fatalf("%s sent %d times", field, len(got[field]))
+			}
+		}
+		if got.Get("openid.mode") != "check_authentication" || got.Get("openid.claimed_id") != attacker {
+			t.Fatalf("check_authentication body = %v", got)
 		}
 	})
 }
