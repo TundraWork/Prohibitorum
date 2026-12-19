@@ -1850,3 +1850,7 @@ func TestListFederationProviders_IconURL(t *testing.T) {
 
 // readAll is a thin alias used by failure-path messages.
 func readAll(r io.Reader) ([]byte, error) { return io.ReadAll(r) }
+
+func (*fakeFedQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
+}

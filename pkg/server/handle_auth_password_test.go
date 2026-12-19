@@ -1147,3 +1147,7 @@ func equalAmr(a, b []string) bool {
 	}
 	return true
 }
+
+func (*fakeAuthQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
+}

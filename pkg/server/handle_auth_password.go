@@ -347,6 +347,10 @@ func (s *Server) handleRecoveryCodeVerifyHTTP(w http.ResponseWriter, r *http.Req
 		}
 	}
 
+	// Signing in with a recovery code is recovering the account: the sessions
+	// it had are ended before the new one starts (PHB-233).
+	_, _ = s.signOutAccountSessions(r.Context(), acct.ID, "", "recovery_sign_in")
+
 	amr := []string{"pwd", "recovery_code", "mfa"}
 	if body.ResetAuthenticator {
 		amr = []string{"pwd", "otp", "mfa"}

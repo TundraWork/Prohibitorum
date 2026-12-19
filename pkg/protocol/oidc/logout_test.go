@@ -315,3 +315,7 @@ func TestLogout_PATIDTokenHintRevokesNothing(t *testing.T) {
 		t.Fatal("a hint without sid must not revoke any session")
 	}
 }
+
+func (fakeSessionQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
+}

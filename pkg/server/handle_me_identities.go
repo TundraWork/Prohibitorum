@@ -245,6 +245,7 @@ func (s *Server) handleMeIdentitiesUnlinkHTTP(w http.ResponseWriter, r *http.Req
 			"upstream_sub": auditUpstreamSub,
 		},
 	})
+	_, _ = s.signOutOtherSessions(r.Context(), sess, "identity_unlinked")
 
 	w.WriteHeader(http.StatusNoContent)
 }

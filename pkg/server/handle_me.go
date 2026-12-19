@@ -497,6 +497,31 @@ func (s *Server) handleRevokeMySession(ctx context.Context, in *revokeMySessionI
 	return &struct{}{}, nil
 }
 
+// ----- POST /me/sessions/revoke-others ----------------------------------
+
+type revokeMyOtherSessionsOut struct {
+	Body struct {
+		Revoked int `json:"revoked"`
+	}
+}
+
+// handleRevokeMyOtherSessions signs the account out everywhere but the
+// current session. Like revoking one session it needs no sudo: it only takes
+// access away.
+func (s *Server) handleRevokeMyOtherSessions(ctx context.Context, _ *struct{}) (*revokeMyOtherSessionsOut, error) {
+	sess := authn.SessionFromContext(ctx)
+	if sess == nil {
+		return nil, authErrToHuma(authn.ErrNoSession())
+	}
+	revoked, err := s.signOutOtherSessions(ctx, sess, "self_revoke_others")
+	if err != nil {
+		return nil, fmt.Errorf("handleRevokeMyOtherSessions: %w", err)
+	}
+	out := &revokeMyOtherSessionsOut{}
+	out.Body.Revoked = revoked
+	return out, nil
+}
+
 // nicknameParamPtr converts a *string (nil or already-normalized) to a
 // pgtype.Text for InsertCredentialParams (NULL when nil).
 func nicknameParamPtr(s *string) pgtype.Text {
@@ -622,5 +647,6 @@ func (s *Server) handleDeleteMyCredential(ctx context.Context, in *deleteMyCrede
 			CredentialRef: &credRef,
 		})
 	}
+	_, _ = s.signOutOtherSessions(ctx, sess, "passkey_removed")
 	return &emptyOut{}, nil
 }

@@ -436,3 +436,7 @@ func TestBindChooserTicket_OnlyForContinueAddress(t *testing.T) {
 		t.Fatalf("bound to %d", id)
 	}
 }
+
+func (*fakeChooserQ) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
+}

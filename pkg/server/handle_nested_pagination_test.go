@@ -626,3 +626,7 @@ func TestHandleListAccountTokens_ParentNotFound404(t *testing.T) {
 		t.Fatalf("want 404, got %v", err)
 	}
 }
+
+func (noopSessionQueriesForServer) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
+}

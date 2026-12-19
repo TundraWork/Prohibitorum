@@ -598,3 +598,7 @@ func TestRequireIdentityAccount(t *testing.T) {
 		t.Fatalf("mismatch ticket = %+v", got)
 	}
 }
+
+func (*multiQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
+}

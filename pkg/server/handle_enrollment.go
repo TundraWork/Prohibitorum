@@ -169,6 +169,22 @@ func lockResetTarget(ctx context.Context, q db.Querier, e *db.Enrollment) error 
 // failure counts: one of them may be whoever the reset locks out. The browser
 // completing the reset is trusted again when its session is issued.
 func settleCompletedReset(ctx context.Context, q db.Querier, accountID int32) error {
+	// A reset replaces how the account signs in on this server: every local
+	// method goes, whichever one the reset sets up next (PHB-218). Linked
+	// provider identities and personal access tokens stay; ending someone
+	// else's hold on the account is disabling it.
+	if err := q.DeleteAllCredentialsForAccount(ctx, accountID); err != nil {
+		return fmt.Errorf("delete passkeys: %w", err)
+	}
+	if err := q.DeletePasswordCredential(ctx, accountID); err != nil {
+		return fmt.Errorf("delete password: %w", err)
+	}
+	if err := q.DeleteTOTPCredential(ctx, accountID); err != nil {
+		return fmt.Errorf("delete authenticator: %w", err)
+	}
+	if err := q.DeleteAllRecoveryCodesByAccount(ctx, accountID); err != nil {
+		return fmt.Errorf("delete recovery codes: %w", err)
+	}
 	if err := q.ConsumeResetEnrollmentsForAccount(ctx, accountID); err != nil {
 		return fmt.Errorf("retire reset links: %w", err)
 	}
@@ -708,11 +724,7 @@ func (s *Server) handleEnrollmentCompleteHTTP(w http.ResponseWriter, r *http.Req
 			writeAuthErr(w, authn.ErrEnrollmentConsumed())
 			return
 		}
-		// Reset: delete all existing credentials, then register the new one.
-		if err := qtx.DeleteAllCredentialsForAccount(r.Context(), a.ID); err != nil {
-			writeAuthErr(w, fmt.Errorf("enrollment/complete: delete creds: %w", err))
-			return
-		}
+		// Reset: clear every local sign-in method, then register the new one.
 		if err := settleCompletedReset(r.Context(), qtx, a.ID); err != nil {
 			writeAuthErr(w, fmt.Errorf("enrollment/complete: %w", err))
 			return

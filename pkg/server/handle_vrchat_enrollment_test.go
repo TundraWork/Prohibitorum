@@ -314,6 +314,13 @@ func (q *vrchatEnrollmentQueries) DeleteAllCredentialsForAccount(_ context.Conte
 	return nil
 }
 
+func (q *vrchatEnrollmentQueries) DeletePasswordCredential(_ context.Context, accountID int32) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	delete(q.passwords, accountID)
+	return nil
+}
+
 func (q *vrchatEnrollmentQueries) ConsumeResetEnrollmentsForAccount(_ context.Context, accountID int32) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -1308,6 +1315,9 @@ func TestAdminResetCompletionReplacesCredentialsAndRevokesSessions(t *testing.T)
 	e.TargetAccountID = pgtype.Int4{Int32: account.ID, Valid: true}
 	s, q := newAtomicVRChatEnrollmentServer(t, e, &account)
 	q.credentials[account.ID] = []db.WebauthnCredential{{ID: 8, AccountID: account.ID, CredentialID: []byte("old-credential")}}
+	q.passwords = map[int32]string{account.ID: "old-password-hash"}
+	q.totp = map[int32]db.TotpCredential{account.ID: {AccountID: account.ID, ConfirmedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true}}}
+	q.recovery = map[int32][]db.RecoveryCode{account.ID: {{ID: 1, AccountID: account.ID}}}
 	// An earlier link for the same account that leaked or was superseded.
 	older := pendingEnrollment("admin-reset-older", enrollment.IntentReset)
 	older.TargetAccountID = e.TargetAccountID
@@ -1356,6 +1366,17 @@ func TestAdminResetCompletionReplacesCredentialsAndRevokesSessions(t *testing.T)
 	}
 	if len(q.browsersForgotten) != 1 || q.browsersForgotten[0] != account.ID {
 		t.Fatalf("trusted browsers forgotten for %v, want [%d]", q.browsersForgotten, account.ID)
+	}
+	// A passkey reset clears the password, authenticator and recovery codes
+	// too, not only the passkeys (PHB-218).
+	if _, ok := q.passwords[account.ID]; ok {
+		t.Fatal("the password survived a passkey reset")
+	}
+	if _, ok := q.totp[account.ID]; ok {
+		t.Fatal("the authenticator survived a passkey reset")
+	}
+	if len(q.recovery[account.ID]) != 0 {
+		t.Fatalf("recovery codes survived a passkey reset: %d", len(q.recovery[account.ID]))
 	}
 }
 
@@ -1527,4 +1548,8 @@ func TestEnrollmentBeginFederationBoundInviteNamesEnabledProvider(t *testing.T) 
 			}
 		})
 	}
+}
+
+func (*vrchatEnrollmentQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
 }

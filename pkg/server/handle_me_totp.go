@@ -116,6 +116,7 @@ func (s *Server) handleMeTOTPVerifyHTTP(w http.ResponseWriter, r *http.Request) 
 		audit.RecordOrLog(r.Context(), s.Audit, audit.Record{AccountID: &acctID, Factor: audit.FactorRecoveryCode, Event: audit.EventRegister})
 	}
 	logx.WithContext(r.Context()).WithFields(logrus.Fields{"event": "auth.totp_reenrolled", "account_id": acctID, "client_ip": s.clientIP.IP(r)}).Info("auth")
+	_, _ = s.signOutOtherSessions(r.Context(), sess, "totp_reenrolled")
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"recovery_codes": recoveryCodes})
 }
@@ -147,6 +148,7 @@ func (s *Server) handleMeRegenerateRecoveryCodesHTTP(w http.ResponseWriter, r *h
 		writeAuthErr(w, err)
 		return
 	}
+	_, _ = s.signOutOtherSessions(r.Context(), sess, "recovery_codes_regenerated")
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"recovery_codes": codes})
 }

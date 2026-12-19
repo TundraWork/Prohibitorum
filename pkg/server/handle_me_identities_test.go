@@ -1304,3 +1304,7 @@ func toInt64(v any) int64 {
 	}
 	return -1
 }
+
+func (*fakeIdentitiesQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
+}

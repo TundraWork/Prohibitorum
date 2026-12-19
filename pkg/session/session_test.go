@@ -884,3 +884,11 @@ func TestSession_LegacyJSONWithoutRememberLoads(t *testing.T) {
 		t.Error("legacy session decoded as remembered")
 	}
 }
+
+func (noopSessionQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
+}
+
+func (*blockingRevokeAllQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
+	return nil
+}
