@@ -64,8 +64,21 @@ function signInValues(app: OidcApp) {
  * says so as soon as a saved scope is cleared, and the dialog names the scopes.
  * Adding a scope or editing an address saves straight away. A failed save is
  * shown on the section alone.
+ *
+ * Whether the client may skip the consent screen, and where a client that
+ * skips it sends its codes, are an administrator's decisions; the server
+ * refuses them from a delegated manager. For one, the consent switch is locked
+ * and, while the client does not require consent, so are the redirect URIs,
+ * each with the reason beside it.
  */
-export function ClientConfigSection({ app }: { app: OidcApp }) {
+export function ClientConfigSection({
+  app,
+  isAdmin,
+}: {
+  app: OidcApp;
+  /** Whether the signed-in account is an administrator. */
+  isAdmin: boolean;
+}) {
   const { t, i18n } = useLingui();
   const queryClient = useQueryClient();
   const update = useMutation(
@@ -82,11 +95,15 @@ export function ClientConfigSection({ app }: { app: OidcApp }) {
 
   const savedScopes = app.allowedScopes ?? [];
   const isPublic = app.clientAuthMethod === "none";
+  const consentLocked = !isAdmin;
+  const redirectsLocked = !isAdmin && !app.requireConsent;
 
   const form = useAppForm({
     defaultValues: signInValues(app),
     onSubmit: async ({ value }) => {
-      for (const name of ["redirectUris", "postLogoutRedirectUris"] as const) {
+      for (const name of redirectsLocked
+        ? (["postLogoutRedirectUris"] as const)
+        : (["redirectUris", "postLogoutRedirectUris"] as const)) {
         const problem = uriListProblem(value[name]);
         if (problem !== undefined) {
           form.setFieldMeta(name, (meta) => ({
@@ -100,12 +117,18 @@ export function ClientConfigSection({ app }: { app: OidcApp }) {
         }
       }
 
+      // Locked values go out exactly as stored, so a save of the rest is
+      // never refused over them.
       const body = oidcAppUpdateBody(app, {
-        redirectUris: value.redirectUris,
+        redirectUris: redirectsLocked
+          ? (app.redirectUris ?? [])
+          : value.redirectUris,
         postLogoutRedirectUris: value.postLogoutRedirectUris,
         allowedScopes: value.allowedScopes,
         requirePkce: isPublic ? true : value.requirePkce,
-        requireConsent: value.requireConsent,
+        requireConsent: consentLocked
+          ? app.requireConsent
+          : value.requireConsent,
       });
       const removed = removedScopes(savedScopes, value.allowedScopes);
       if (removed.length > 0) {
@@ -191,7 +214,18 @@ export function ClientConfigSection({ app }: { app: OidcApp }) {
               <form.FormError />
 
               <form.AppField name="redirectUris">
-                {() => <RedirectUriList />}
+                {() => (
+                  <RedirectUriList
+                    lockedReason={
+                      redirectsLocked ? (
+                        <Trans id="admin.oidc-apps.field.redirects.locked">
+                          Only an administrator can change the redirect URIs of
+                          an application that does not require consent.
+                        </Trans>
+                      ) : undefined
+                    }
+                  />
+                )}
               </form.AppField>
 
               <form.AppField name="postLogoutRedirectUris">
@@ -224,7 +258,17 @@ export function ClientConfigSection({ app }: { app: OidcApp }) {
                 </form.AppField>
 
                 <form.AppField name="requireConsent">
-                  {() => <ConsentSwitch />}
+                  {() => (
+                    <ConsentSwitch
+                      lockedReason={
+                        consentLocked ? (
+                          <Trans id="admin.oidc-apps.field.consent.locked">
+                            Only an administrator can change this setting.
+                          </Trans>
+                        ) : undefined
+                      }
+                    />
+                  )}
                 </form.AppField>
               </div>
             </div>

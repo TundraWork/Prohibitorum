@@ -4,6 +4,7 @@ import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetSudo } from "@/api/sudo";
 import { createQueryClient } from "@/app/query-client";
 import { i18n } from "@/i18n";
 import { ProviderGeneralSection } from "@/pages/admin/identity-providers/ProviderGeneralSection";
@@ -12,6 +13,7 @@ import {
   providerFixture,
   publicOidcConfig,
 } from "@/test/identity-provider";
+import { mountSudo } from "@/test/sudo";
 
 const fetchBoundary = vi.fn<(request: Request) => Promise<Response>>();
 const notifyError = vi.fn<(error: unknown) => void>();
@@ -26,9 +28,13 @@ beforeEach(() => {
     notifyError,
     vi.fn<(message: MessageDescriptor) => void>(),
   );
+  // Every save of a provider asks for sudo; the window is open here, so the
+  // write goes straight through.
+  mountSudo(queryClient, { fresh: true });
 });
 
 afterEach(() => {
+  resetSudo();
   queryClient.clear();
   vi.unstubAllGlobals();
 });

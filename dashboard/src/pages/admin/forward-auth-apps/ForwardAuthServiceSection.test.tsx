@@ -41,6 +41,7 @@ function puts() {
 function mount(
   app: ForwardAuthApp,
   extra?: (request: Request) => Response | undefined,
+  { isAdmin = true }: { isAdmin?: boolean } = {},
 ) {
   fetchBoundary.mockImplementation(async (request) => {
     const canned = extra?.(request);
@@ -51,7 +52,7 @@ function mount(
   render(
     <I18nProvider i18n={i18n}>
       <QueryClientProvider client={queryClient}>
-        <ForwardAuthServiceSection app={app} />
+        <ForwardAuthServiceSection app={app} isAdmin={isAdmin} />
       </QueryClientProvider>
     </I18nProvider>,
   );
@@ -155,5 +156,33 @@ describe("the service section", () => {
 
     expect(await screen.findAllByRole("alert")).toHaveLength(1);
     expect(notifyError).not.toHaveBeenCalled();
+  });
+});
+
+describe("for a delegated manager", () => {
+  it("locks the hostname with the reason beside it", async () => {
+    mount(forwardAuthAppFixture(), undefined, { isAdmin: false });
+
+    const host = await screen.findByRole("textbox", { name: /^Hostname/ });
+    expect(host).toHaveValue("grafana.example.test");
+    expect(host).toBeDisabled();
+    expect(
+      screen.getByText("Only an administrator can change the hostname.", {
+        exact: false,
+      }),
+    ).toBeVisible();
+  });
+
+  it("leaves the hostname editable for an administrator", async () => {
+    mount(forwardAuthAppFixture());
+
+    expect(
+      await screen.findByRole("textbox", { name: /^Hostname/ }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByText("Only an administrator can change the hostname.", {
+        exact: false,
+      }),
+    ).toBeNull();
   });
 });

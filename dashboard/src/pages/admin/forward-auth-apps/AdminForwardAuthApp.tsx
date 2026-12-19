@@ -92,7 +92,7 @@ export function AdminForwardAuthApp() {
         </div>
       }
     >
-      <ForwardAuthServiceSection app={app} />
+      <ForwardAuthServiceSection app={app} isAdmin={isAdmin} />
       <AppAccessSection
         kind="forward_auth"
         appId={app.clientId}

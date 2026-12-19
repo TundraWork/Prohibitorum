@@ -4,10 +4,13 @@ import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetSudo } from "@/api/sudo";
+import { sudoReason } from "@/api/sudo-reasons";
 import { createQueryClient } from "@/app/query-client";
 import { i18n } from "@/i18n";
 import { ProviderAppearanceSection } from "@/pages/admin/identity-providers/ProviderAppearanceSection";
 import { type Provider, providerFixture } from "@/test/identity-provider";
+import { mountSudo } from "@/test/sudo";
 
 const fetchBoundary = vi.fn<(request: Request) => Promise<Response>>();
 const notifyError = vi.fn<(error: unknown) => void>();
@@ -22,9 +25,13 @@ beforeEach(() => {
     notifyError,
     vi.fn<(message: MessageDescriptor) => void>(),
   );
+  // Every save of a provider asks for sudo; the window is open here, so the
+  // write goes straight through.
+  mountSudo(queryClient, { fresh: true });
 });
 
 afterEach(() => {
+  resetSudo();
   queryClient.clear();
   vi.unstubAllGlobals();
 });
@@ -85,6 +92,20 @@ describe("the appearance section", () => {
       allowSignIn: false,
       config: {},
     });
+  });
+
+  it("asks for sudo before saving while the window is closed", async () => {
+    const user = userEvent.setup();
+    resetSudo();
+    const prompts = mountSudo(queryClient, { fresh: false });
+    mount(providerFixture());
+
+    await user.type(screen.getByRole("textbox", { name: "Name" }), "!");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(prompts).toHaveLength(1));
+    expect(prompts[0]?.reason).toBe(sudoReason.updateIdentityProvider);
+    expect(puts()).toHaveLength(0);
   });
 
   it("refuses an empty name without sending", async () => {

@@ -305,7 +305,7 @@ function AccountEmailsList({ accountId }: { accountId: number }) {
           if (removing === null) return;
           const target = removing;
           remove.mutate(
-            { id: accountId, emailId: target.id },
+            { id: accountId, emailId: target.id, verified: target.verified },
             {
               onSuccess: () => {
                 setRemoving(null);

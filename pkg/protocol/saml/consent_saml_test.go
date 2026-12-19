@@ -1,6 +1,7 @@
 package saml
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -142,6 +143,43 @@ func TestHandleSSO_NoConsent_RedirectsToScreen(t *testing.T) {
 	}
 	if rows := h.q.sessions(); len(rows) != 0 {
 		t.Errorf("saml_session rows = %d, want 0 (consent not yet given)", len(rows))
+	}
+}
+
+// A passive request from an account that never consented to the SP cannot
+// show the consent screen, so it is answered NoPassive with no assertion
+// (PHB-211); the same request after consent issues one.
+func TestHandleSSO_PassiveWithoutConsent_AnswersNoPassive(t *testing.T) {
+	h := newSSOHarness(t, ssoSP())
+	h.q.noConsent = true
+
+	req := h.request(t, "_sso-passive-no-consent", liveSession(testAccount()), func(o *authnReqOpts) { o.isPassive = true })
+	rec := httptest.NewRecorder()
+	h.idp.HandleSSO(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want the NoPassive auto-POST; Location=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	_, respXML := decodeAutoPost(t, rec.Body.String())
+	if !bytes.Contains(respXML, []byte(statusNoPassive)) {
+		t.Fatalf("Response is not NoPassive:\n%s", respXML)
+	}
+	if bytes.Contains(respXML, []byte("Assertion")) {
+		t.Fatalf("NoPassive response carries an assertion:\n%s", respXML)
+	}
+	if rows := h.q.sessions(); len(rows) != 0 {
+		t.Errorf("saml_session rows = %d, want 0", len(rows))
+	}
+
+	h.q.noConsent = false
+	req = h.request(t, "_sso-passive-consented", liveSession(testAccount()), func(o *authnReqOpts) { o.isPassive = true })
+	rec = httptest.NewRecorder()
+	h.idp.HandleSSO(rec, req)
+	if rec.Code != http.StatusOK || !samlResponseRe.MatchString(rec.Body.String()) {
+		t.Fatalf("consented passive request: status = %d, want an issued assertion", rec.Code)
+	}
+	if rows := h.q.sessions(); len(rows) != 1 {
+		t.Errorf("saml_session rows = %d, want 1", len(rows))
 	}
 }
 

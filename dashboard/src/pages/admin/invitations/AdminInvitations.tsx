@@ -8,12 +8,17 @@ import {
   ClipboardCopy,
   MailPlus,
   Plus,
+  ShieldCheck,
   UserRound,
 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useCursorList } from "@/api/cursor-list";
 import type { components } from "@/api/generated/schema";
-import { revokeInvitationMutationOptions } from "@/api/mutations";
+import {
+  isRedactedInvitation,
+  revealInvitationLinksMutationOptions,
+  revokeInvitationMutationOptions,
+} from "@/api/mutations";
 import {
   identityProvidersQueryOptions,
   invitationsListOptions,
@@ -53,12 +58,37 @@ const revokeUnnamed = msg({
   id: "admin.invitations.revoke.unnamed",
   message: "Revoke the invitation without a username",
 });
+const revealNamed = msg({
+  id: "admin.invitations.reveal.named",
+  message: "Verify identity to view the registration link for {name}",
+});
+const revealUnnamed = msg({
+  id: "admin.invitations.reveal.unnamed",
+  message: "Verify identity to view the registration link without a username",
+});
+
+/**
+ * A row's key. The token identifies an invitation, but an administrator
+ * invitation read outside the sudo window arrives without one, so such a row
+ * is keyed by what it does carry.
+ */
+function invitationRowId(invitation: Invitation): string {
+  return isRedactedInvitation(invitation)
+    ? `redacted:${invitation.createdAt}:${invitation.expiresAt}:${invitation.username ?? ""}`
+    : `token:${invitation.token}`;
+}
 
 /**
  * The invitations still waiting to be used. The server lists only unused,
  * unexpired ones, so a row has no status: it leaves the list when redeemed,
  * expired or revoked. The registration link is a bearer value, so a row copies
  * it rather than printing it.
+ *
+ * The link of an administrator invitation enrolls an administrator, so the
+ * server sends it only to a caller inside the sudo window. Outside it such a
+ * row has neither link nor token: in place of copy and revoke it offers to
+ * verify, which reads the list again with the window open, and a notice above
+ * the table says why.
  */
 export function AdminInvitations() {
   const { t, i18n } = useLingui();
@@ -69,8 +99,13 @@ export function AdminInvitations() {
   const revoke = useMutation(
     withInlineReport(revokeInvitationMutationOptions(queryClient), true),
   );
+  const reveal = useMutation(revealInvitationLinksMutationOptions(queryClient));
+  // The row whose button started the verification, so that one shows it.
+  const [revealing, setRevealing] = useState<string | null>(null);
   const failure = useInlineFailure();
   const list = useCursorList<Invitation>(quietQuery(invitationsListOptions()));
+  const redacted = list.items.some(isRedactedInvitation);
+  const redactedNoticeId = useId();
 
   const providerName = (slug?: string) =>
     slug === undefined || slug === ""
@@ -180,10 +215,39 @@ export function AdminInvitations() {
       pinned: true,
       cell: (invitation) => {
         const name = invitation.username;
+        const url = invitation.url;
+        if (isRedactedInvitation(invitation) || url === undefined) {
+          const rowId = invitationRowId(invitation);
+          return (
+            <Button
+              aria-label={
+                name
+                  ? i18n._({ ...revealNamed, values: { name } })
+                  : i18n._(revealUnnamed)
+              }
+              aria-describedby={redactedNoticeId}
+              pending={reveal.isPending && revealing === rowId}
+              disabled={reveal.isPending && revealing !== rowId}
+              onClick={() => {
+                setRevealing(rowId);
+                reveal.mutate(undefined, {
+                  onSettled: () => setRevealing(null),
+                });
+              }}
+              variant="outline"
+              size="sm"
+            >
+              <ShieldCheck aria-hidden="true" />
+              <Trans id="admin.invitations.reveal.action">
+                Verify identity
+              </Trans>
+            </Button>
+          );
+        }
         return (
           <>
             <CopyLink
-              url={invitation.url}
+              url={url}
               label={
                 name
                   ? i18n._({ ...copyNamed, values: { name } })
@@ -252,6 +316,19 @@ export function AdminInvitations() {
             </Trans>
           </p>
         )}
+        {redacted && (
+          <SurfaceAlert status="accent" id={redactedNoticeId}>
+            <SurfaceAlert.Indicator />
+            <SurfaceAlert.Content>
+              <SurfaceAlert.Title>
+                <Trans id="admin.invitations.redacted.notice">
+                  Viewing administrator invitation links requires identity
+                  verification.
+                </Trans>
+              </SurfaceAlert.Title>
+            </SurfaceAlert.Content>
+          </SurfaceAlert>
+        )}
         <InlineFailure error={failure.error} />
         {copyFailed && (
           <SurfaceAlert status="danger" role="alert">
@@ -273,7 +350,7 @@ export function AdminInvitations() {
             label={t({ id: "admin.invitations.table", message: "Invitations" })}
             columns={columns}
             rows={list.items}
-            rowId={(invitation) => invitation.token}
+            rowId={invitationRowId}
             loading={list.loading}
             hasMore={list.hasMore && !list.laterFailed}
             loadingMore={list.loadingMore}
@@ -342,7 +419,9 @@ export function AdminInvitations() {
         }
         isPending={revoke.isPending}
         onConfirm={() => {
-          if (target === null) return;
+          // A row without its token offers no revoke button, so it never
+          // lands here; the check keeps the request from being sent blank.
+          if (target === null || target.token === undefined) return;
           revoke.mutate(target.token, {
             onError: failure.report,
             onSettled: () => setTarget(null),

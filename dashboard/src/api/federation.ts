@@ -248,7 +248,7 @@ export function readClaimAliases(value: unknown): Record<string, string> {
 
 /**
  * The claim names an alias may read from, and the reserved output names it may
- * not take. Mirrors the server's own lists (`handle_admin_oidc_clients.go`); the
+ * not take. Mirrors the server's own lists (`identity_projection.go`); the
  * client's check is the only one the reader sees before saving.
  */
 export const aliasSourceClaims = [
@@ -272,6 +272,15 @@ export const reservedAliasNames: readonly string[] = [
   "at_hash",
   "azp",
   "identities",
+  // Claims that say who the user is or what they may do: an alias whose source
+  // the user edits must not replace them.
+  "email",
+  "email_verified",
+  "preferred_username",
+  "username",
+  "role",
+  "groups",
+  "attributes",
 ];
 
 const flowIntents: readonly FederationFlowIntent[] = [

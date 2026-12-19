@@ -60,10 +60,12 @@ export const sudoReason = {
     message: "Verify your identity to revoke this access token.",
   }),
 
-  /* Management writes. Only the ones that remove something for good or hand out
-     a credential ask for sudo: deleting an account, a new registration link, a
-     change of role, the signing keys, a new client secret, and deleting an
-     application or identity provider. */
+  /* Management writes. Only the ones that remove something for good, hand out
+     a credential or decide who an account is ask for sudo: deleting an
+     account, a new registration link, a change of role, an administrator
+     invitation, the signing keys, a new client secret, deleting an application
+     or identity provider, any change to a provider's settings, and vouching for
+     an email address. */
   changeAccountRole: msg({
     id: "sudo.reason.change-account-role",
     message: "Verify your identity to change this account's role.",
@@ -92,6 +94,34 @@ export const sudoReason = {
   retireSigningKey: msg({
     id: "sudo.reason.retire-signing-key",
     message: "Verify your identity to retire this signing key.",
+  }),
+  inviteAdmin: msg({
+    id: "sudo.reason.invite-admin",
+    message: "Verify your identity to invite an administrator.",
+  }),
+  viewAdminInvitationLinks: msg({
+    id: "sudo.reason.view-admin-invitation-links",
+    message: "Verify your identity to view administrator invitation links.",
+  }),
+  confirmAccountEmail: msg({
+    id: "sudo.reason.confirm-account-email",
+    message: "Verify your identity to confirm this address as verified.",
+  }),
+  addVerifiedAccountEmail: msg({
+    id: "sudo.reason.add-verified-account-email",
+    message: "Verify your identity to add a verified address to this account.",
+  }),
+  setAccountEmailPrimary: msg({
+    id: "sudo.reason.set-account-email-primary",
+    message: "Verify your identity to change this account's primary address.",
+  }),
+  removeVerifiedAccountEmail: msg({
+    id: "sudo.reason.remove-verified-account-email",
+    message: "Verify your identity to remove this verified address.",
+  }),
+  updateIdentityProvider: msg({
+    id: "sudo.reason.update-identity-provider",
+    message: "Verify your identity to change this provider's settings.",
   }),
   deleteIdentityProvider: msg({
     id: "sudo.reason.delete-identity-provider",

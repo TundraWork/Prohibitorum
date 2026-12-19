@@ -5877,7 +5877,15 @@ func main() {
 		}, &managedOIDC); err != nil {
 			log.Fatalf("delegated: assigned protocol configuration update: %v", err)
 		}
-		log.Printf("  unassigned app → 404; assigned OIDC detail + update without sudo succeeded ✓")
+		// Whether the app skips the consent screen is the admin's decision
+		// (PHB-220): the manager's otherwise identical PUT with the flag
+		// flipped is refused.
+		expectStatus(managerClient, http.MethodPut, managedOIDCPath, map[string]any{
+			"displayName": managedOIDC.DisplayName, "redirectUris": managedOIDC.RedirectURIs,
+			"postLogoutRedirectUris": managedOIDC.PostLogoutRedirectURIs, "allowedScopes": managedOIDC.AllowedScopes,
+			"requirePkce": managedOIDC.RequirePkce, "requireConsent": !managedOIDC.RequireConsent, "disabled": managedOIDC.Disabled,
+		}, http.StatusForbidden, "delegated requireConsent change")
+		log.Printf("  unassigned app → 404; assigned OIDC detail + update without sudo succeeded; requireConsent change → 403 ✓")
 
 		step(fmt.Sprintf("delegated %d/%d — admin prepares manager-owned and existing app groups; manager selects their union", 4, nDelegated))
 		type appGroup struct {
@@ -6416,12 +6424,28 @@ func main() {
 			map[string]any{"name": "nope", "access": "all_apps"}, http.StatusUnauthorized, "sudo_required")
 		expectAPI("full revoke token", "POST", "/api/prohibitorum/me/tokens/revoke", full.Token,
 			map[string]any{"id": allApps.PAT.ID}, http.StatusUnauthorized, "sudo_required")
+		// Writes that grant a role or hand an identity over take sudo
+		// (PHB-204, PHB-200, PHB-205); a user invitation stays ordinary.
+		expectAPI("full admin invitation", "POST", "/api/prohibitorum/invitations", full.Token,
+			map[string]any{"role": "admin"}, http.StatusUnauthorized, "sudo_required")
+		expectAPI("full provider edit", "PUT", "/api/prohibitorum/identity-providers/mockop", full.Token,
+			map[string]any{}, http.StatusUnauthorized, "sudo_required")
+		expectAPI("full email assertion", "POST", "/api/prohibitorum/accounts/1/emails/1/verify", full.Token,
+			nil, http.StatusUnauthorized, "sudo_required")
+		expectAPI("full verified email add", "POST", "/api/prohibitorum/accounts/1/emails", full.Token,
+			map[string]any{"address": "smoke-moved@example.test", "verified": true}, http.StatusUnauthorized, "sudo_required")
+		{
+			status, resp := apiWithPAT("POST", "/api/prohibitorum/invitations", full.Token, map[string]any{"role": "user"})
+			if status != http.StatusOK || !strings.Contains(resp, `"url":"`) {
+				log.Fatalf("pat: full user invitation: want 200 with a url, got %d — %s", status, firstN(resp, 300))
+			}
+		}
 		// The diagnostic lookup is an ordinary admin read: a full token reaches the
 		// handler, which answers 404 for an unknown request ID.
 		expectAPI("full diagnostic lookup", "GET", "/api/prohibitorum/diagnostics/smoke-no-such-request", full.Token, nil, http.StatusNotFound, "diagnostic_not_found")
 		expectAPI("full sudo methods", "GET", "/api/prohibitorum/me/sudo/methods", full.Token, nil, http.StatusForbidden, "pat_browser_session_required")
 		expectVerify("full app2", faHost2, full.Token, http.StatusOK)
-		log.Printf("  full PAT id=%d: /me 200, POST /me/tokens + /me/tokens/revoke 401 sudo_required, GET /diagnostics/{unknown} 404 diagnostic_not_found, /me/sudo/methods 403 pat_browser_session_required, verify 200 ✓", full.PAT.ID)
+		log.Printf("  full PAT id=%d: /me 200, POST /me/tokens + /me/tokens/revoke + admin invitation + provider edit + email assertion 401 sudo_required, user invitation 200, GET /diagnostics/{unknown} 404 diagnostic_not_found, /me/sudo/methods 403 pat_browser_session_required, verify 200 ✓", full.PAT.ID)
 
 		step(fmt.Sprintf("pat %d/%d — sudo PAT creates a further PAT without a browser sudo step", 5, nPAT))
 		sudoPAT := createPAT("smoke-sudo", "sudo", nil)

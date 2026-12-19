@@ -648,8 +648,10 @@ var OperationCreateInvitation = huma.Operation{
 // InvitationView is the server-side projection of a pending enrollment row,
 // including the URL so admin clients don't have to reconstruct it.
 type InvitationView struct {
-	Token                   string                `json:"token"`
-	URL                     string                `json:"url"`
+	// Token and URL are omitted from a list read of an admin invitation made
+	// outside the caller's sudo window: the link enrolls an admin (PHB-204).
+	Token                   string                `json:"token,omitempty"`
+	URL                     string                `json:"url,omitempty"`
 	Role                    string                `json:"role"`
 	Attributes              map[string]any        `json:"attributes,omitempty"`
 	ExpectedUpstreamIdpSlug *string               `json:"expectedUpstreamIdpSlug,omitempty"`

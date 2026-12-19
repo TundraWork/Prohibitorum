@@ -16,6 +16,7 @@ import (
 
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/authn"
+	"prohibitorum/pkg/db"
 )
 
 // samlSSORate caps SP-initiated SSO issuance per authenticated account and per
@@ -353,14 +354,32 @@ func (i *IdP) HandleSSO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Advisory consent gate — interactive only. A passive request cannot render
-	// the screen, so silent SSO proceeds without collecting the (advisory) ack.
-	// Placed AFTER the single-use replay consume (above) and right before issuance:
+	// Consent gate. A passive request cannot show the consent screen, so it
+	// gets an assertion only when the account already consented to this SP;
+	// otherwise it is answered NoPassive (PHB-211), as an OIDC prompt=none
+	// request without a grant gets consent_required. Placed AFTER the single-use replay consume (above) and right before issuance:
 	// the gate stashes the already-validated issue context (ACS, InResponseTo,
 	// RelayState) in the ticket, and the /saml/sso/resume endpoint emits the
 	// assertion from that stash — so this works for every binding, including
 	// POST-binding SP-initiated SSO whose request body the browser cannot replay.
-	if !req.IsPassive {
+	if req.IsPassive {
+		has, herr := i.queries.HasSAMLConsent(r.Context(), db.HasSAMLConsentParams{AccountID: sess.Account.ID, SpID: sp.ID})
+		if herr != nil {
+			i.errorPage(w, r, "server_error", "consent_lookup", herr)
+			return
+		}
+		if !has {
+			// The request ID was consumed above, so this answer is
+			// single-use without answerPassive's own consume.
+			respXML, berr := i.buildStatusResponse(r.Context(), req.ACSURL, req.RequestID, statusResponder, statusNoPassive)
+			if berr != nil {
+				i.errorPage(w, r, "server_error", "build_status_response", berr)
+				return
+			}
+			i.writeAutoPost(w, req.ACSURL, respXML, req.RelayState)
+			return
+		}
+	} else {
 		if redirected, cerr := i.maybeDemandSAMLConsent(w, r, *sess.Account, sp, req.ACSURL, req.RequestID, req.RelayState, req.ForceAuthn); cerr != nil {
 			i.errorPage(w, r, "server_error", "consent_stash", cerr)
 			return

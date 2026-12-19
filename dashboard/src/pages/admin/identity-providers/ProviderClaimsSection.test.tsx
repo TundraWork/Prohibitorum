@@ -3,9 +3,10 @@ import { QueryClientProvider, useSuspenseQuery } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Suspense } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { identityProviderQueryOptions } from "@/api/queries";
 import type { LatestConnectionTestView } from "@/api/raw-admin-paths";
+import { resetSudo } from "@/api/sudo";
 import { createQueryClient } from "@/app/query-client";
 import { i18n } from "@/i18n";
 import { ProviderClaimsSection } from "@/pages/admin/identity-providers/ProviderClaimsSection";
@@ -15,6 +16,7 @@ import {
   providerFixture,
   publicOidcConfig,
 } from "@/test/identity-provider";
+import { mountSudo } from "@/test/sudo";
 
 type QueryClient = ReturnType<typeof createQueryClient>;
 
@@ -29,6 +31,10 @@ const notifyError = vi.fn<(error: unknown) => void>();
 beforeEach(() => {
   i18n.activate("en");
   notifyError.mockReset();
+});
+
+afterEach(() => {
+  resetSudo();
 });
 
 function provider(overrides: Partial<Provider> = {}): Provider {
@@ -70,6 +76,9 @@ function latest(
 
 function mount(record: Provider) {
   queryClient = createQueryClient(notifyError);
+  // Every save of a provider asks for sudo; the window is open here, so the
+  // write goes straight through.
+  mountSudo(queryClient, { fresh: true });
   queryClient.setQueryData(
     identityProviderQueryOptions(record.slug).queryKey,
     record,

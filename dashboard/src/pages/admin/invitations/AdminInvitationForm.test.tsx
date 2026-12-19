@@ -2,6 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sudoReason } from "@/api/sudo-reasons";
 import { createQueryClient } from "@/app/query-client";
 import { i18n } from "@/i18n";
 import {
@@ -14,6 +15,7 @@ import {
 } from "@/test/app";
 import { groupFixture, ruleGroupFixture } from "@/test/group";
 import { providerFixture } from "@/test/identity-provider";
+import { mountSudo } from "@/test/sudo";
 
 const notifyError = vi.fn<(error: unknown) => void>();
 let queryClient: QueryClient;
@@ -56,6 +58,10 @@ function serve(
       Response.json({ items: providers }),
     [`POST ${createPath}`]: () => Response.json(created),
     [`GET ${createPath}`]: () => Response.json({ items: [], nextCursor: "" }),
+    // An administrator invitation asks for sudo; the window is open unless a
+    // test says otherwise.
+    [`GET ${base}/me/sudo/methods`]: () =>
+      Response.json({ methods: ["password_totp"], fresh: true }),
     ...extra,
   });
   return api;
@@ -159,6 +165,40 @@ describe("the request", () => {
       expectedUpstreamIdpSlug: "corp",
       requireLocalCredential: false,
     });
+  });
+
+  it("asks for sudo before inviting an administrator while the window is closed", async () => {
+    const user = userEvent.setup();
+    serve([corp()], {
+      [`GET ${base}/me/sudo/methods`]: () =>
+        Response.json({ methods: ["password_totp"], fresh: false }),
+    });
+    await mount();
+    // The console's fresh flag outlives a test, so the closed window is set
+    // on the runner itself, as the other step-up tests do.
+    const prompts = mountSudo(queryClient, { fresh: false });
+
+    await user.click(screen.getByRole("radio", { name: "Admin" }));
+    await create(user);
+
+    await waitFor(() => expect(prompts).toHaveLength(1));
+    expect(prompts[0]?.reason).toBe(sudoReason.inviteAdmin);
+    expect(api.sent("POST", createPath)).toHaveLength(0);
+  });
+
+  it("invites an ordinary user without asking for sudo", async () => {
+    const user = userEvent.setup();
+    serve([corp()], {
+      [`GET ${base}/me/sudo/methods`]: () =>
+        Response.json({ methods: ["password_totp"], fresh: false }),
+    });
+    await mount();
+    const prompts = mountSudo(queryClient, { fresh: false });
+
+    await create(user);
+
+    await waitFor(() => expect(api.sent("POST", createPath)).toHaveLength(1));
+    expect(prompts).toEqual([]);
   });
 
   it("sends requireLocalCredential as the switch left it", async () => {

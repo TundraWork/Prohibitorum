@@ -1084,6 +1084,13 @@ func (s *Server) handleCreateInvitation(ctx context.Context, in *createInvitatio
 	if !authn.IsValidRole(in.Body.Role) {
 		return nil, authErrToHuma(authn.ErrInvalidRole())
 	}
+	// An admin invitation grants the admin role as surely as a role change on
+	// an existing account, which asks for sudo (handleUpdateAccount), so it
+	// asks too: without it a credential outside its sudo window could enroll
+	// an admin of its own, whose first session is fresh (PHB-204).
+	if in.Body.Role == "admin" && !s.hasFreshSudo(authn.SessionFromContext(ctx)) {
+		return nil, authErrToHuma(authn.ErrSudoRequired())
+	}
 	username := strings.TrimSpace(in.Body.Username)
 	if username != "" {
 		if err := account.ValidateUsername(username); err != nil {
@@ -1214,6 +1221,10 @@ func (s *Server) handleListInvitations(ctx context.Context, in *listInvitationsI
 			ID: group.ID, Slug: group.Slug, DisplayName: group.DisplayName,
 		}
 	}
+	// The link of a pending admin invitation enrolls an admin, so only a caller
+	// inside its sudo window reads it; without sudo the row carries no token or
+	// URL (PHB-204).
+	revealAdminLinks := s.hasFreshSudo(authn.SessionFromContext(ctx))
 	views := make([]contract.InvitationView, 0, len(rows))
 	for _, r := range rows {
 		role := "user"
@@ -1231,6 +1242,9 @@ func (s *Server) handleListInvitations(ctx context.Context, in *listInvitationsI
 			ExpiresAt:              r.ExpiresAt.Time,
 			GroupIDs:               append([]int32(nil), r.GroupIds...),
 			Groups:                 []contract.InvitationGroupView{},
+		}
+		if role == "admin" && !revealAdminLinks {
+			view.Token, view.URL = "", ""
 		}
 		if r.TemplateUsername.Valid {
 			username := r.TemplateUsername.String

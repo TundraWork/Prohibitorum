@@ -612,6 +612,29 @@ describe("mocked management directory", () => {
     expect(invitations.items[1]?.expectedUpstreamIdpSlug).toBeUndefined();
   });
 
+  it("leaves the link off an administrator invitation while the sudo window is closed", () => {
+    type Row = { role: string; token?: string; url?: string };
+    const rows = (fresh: boolean) =>
+      (
+        bodyOf(
+          read(
+            "/api/prohibitorum/invitations",
+            config((draft) => {
+              draft.admin.invitations = 2;
+              draft.sudo.fresh = fresh;
+            }),
+          ),
+        ) as { items: Row[] }
+      ).items;
+
+    const [admin, user] = rows(false);
+    expect(admin?.role).toBe("admin");
+    expect(admin?.token).toBeUndefined();
+    expect(admin?.url).toBeUndefined();
+    expect(user?.token).toBe("mock-invitation-2");
+    expect(rows(true)[0]?.token).toBe("mock-invitation-1");
+  });
+
   it("publishes the search fields and operators the advanced filter reads", () => {
     const page = bodyOf(
       read("/api/prohibitorum/identity-providers", config()),

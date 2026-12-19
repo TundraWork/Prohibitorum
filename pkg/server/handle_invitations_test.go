@@ -27,6 +27,7 @@ import (
 	"prohibitorum/pkg/configx"
 	"prohibitorum/pkg/contract"
 	"prohibitorum/pkg/credential/enrollment"
+	"prohibitorum/pkg/credential/pat"
 	"prohibitorum/pkg/db"
 	"prohibitorum/pkg/weberr"
 )
@@ -479,7 +480,7 @@ func TestCreateInvitation_ViewType(t *testing.T) {
 	s := minimalServerForInvitations(q)
 
 	in := &createInvitationIn{}
-	in.Body.Role = "admin"
+	in.Body.Role = "user"
 
 	out, err := s.handleCreateInvitation(context.Background(), in)
 	if err != nil {
@@ -493,5 +494,82 @@ func TestCreateInvitation_ViewType(t *testing.T) {
 	}
 	if out.Body.ExpiresAt.IsZero() {
 		t.Error("ExpiresAt should be non-zero")
+	}
+}
+
+// TestCreateAdminInvitationNeedsSudo: an admin invitation grants the admin
+// role, so a credential outside its sudo window (a stale session or a full
+// PAT) cannot create one and nothing is stored; a user invitation and an admin
+// one inside the window go through (PHB-204).
+func TestCreateAdminInvitationNeedsSudo(t *testing.T) {
+	stale := &authn.Session{Account: &db.Account{ID: 7, Role: "admin"}, Data: &authn.SessionData{}}
+	fullPAT := &authn.Session{Account: &db.Account{ID: 7, Role: "admin"}, Data: &authn.SessionData{}, PAT: &authn.PATPrincipal{ID: 1, Access: pat.AccessFull}}
+	fresh := &authn.Session{Account: &db.Account{ID: 7, Role: "admin"}, Data: &authn.SessionData{SudoUntil: time.Now().Add(time.Hour)}}
+
+	for name, sess := range map[string]*authn.Session{"stale session": stale, "full PAT": fullPAT} {
+		t.Run(name, func(t *testing.T) {
+			q := &fakeInvitationQ{}
+			s := minimalServerForInvitations(q)
+			in := &createInvitationIn{}
+			in.Body.Role = "admin"
+			_, err := s.handleCreateInvitation(authn.WithSession(context.Background(), sess), in)
+			if publicErr := weberr.AsPublic(err); publicErr == nil || publicErr.Code != "sudo_required" {
+				t.Fatalf("admin invitation error = %v, want sudo_required", err)
+			}
+			if len(q.inserted) != 0 {
+				t.Fatalf("InsertEnrollment call count = %d, want 0", len(q.inserted))
+			}
+			in.Body.Role = "user"
+			if _, err := s.handleCreateInvitation(authn.WithSession(context.Background(), sess), in); err != nil {
+				t.Fatalf("user invitation: %v", err)
+			}
+		})
+	}
+
+	q := &fakeInvitationQ{}
+	s := minimalServerForInvitations(q)
+	in := &createInvitationIn{}
+	in.Body.Role = "admin"
+	out, err := s.handleCreateInvitation(authn.WithSession(context.Background(), fresh), in)
+	if err != nil || out.Body.URL == "" || q.inserted[0].TemplateRole.String != "admin" {
+		t.Fatalf("admin invitation inside the sudo window: %+v, %v", out, err)
+	}
+}
+
+// TestListInvitationsHidesAdminLinksWithoutSudo: the list keeps every row, but
+// outside the sudo window an admin invitation carries no token or URL, so its
+// link cannot be read and redeemed (PHB-204).
+func TestListInvitationsHidesAdminLinksWithoutSudo(t *testing.T) {
+	row := func(token, role string) db.Enrollment {
+		return db.Enrollment{
+			Token: token, Intent: "invite",
+			CreatedAt:    pgtype.Timestamptz{Time: time.Now(), Valid: true},
+			ExpiresAt:    pgtype.Timestamptz{Time: time.Now().Add(time.Hour), Valid: true},
+			TemplateRole: pgtype.Text{String: role, Valid: true},
+		}
+	}
+	q := &fakeInvitationQ{seedRows: []db.Enrollment{row("admin-token", "admin"), row("user-token", "user")}}
+	s := minimalServerForInvitations(q)
+
+	list := func(sess *authn.Session) []contract.InvitationView {
+		out, err := s.handleListInvitations(authn.WithSession(context.Background(), sess), &listInvitationsIn{PageInput: PageInput{Limit: 10}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.Body.Items
+	}
+	stale := list(&authn.Session{Account: &db.Account{ID: 7, Role: "admin"}, Data: &authn.SessionData{}})
+	if len(stale) != 2 {
+		t.Fatalf("rows = %d, want 2", len(stale))
+	}
+	if stale[0].Role != "admin" || stale[0].Token != "" || stale[0].URL != "" {
+		t.Errorf("admin row without sudo = %+v, want no token or URL", stale[0])
+	}
+	if stale[1].Token != "user-token" || stale[1].URL == "" {
+		t.Errorf("user row without sudo = %+v, want its link", stale[1])
+	}
+	fresh := list(&authn.Session{Account: &db.Account{ID: 7, Role: "admin"}, Data: &authn.SessionData{SudoUntil: time.Now().Add(time.Hour)}})
+	if fresh[0].Token != "admin-token" || fresh[0].URL != "https://id.example.com/enroll/admin-token" {
+		t.Errorf("admin row with sudo = %+v, want its link", fresh[0])
 	}
 }

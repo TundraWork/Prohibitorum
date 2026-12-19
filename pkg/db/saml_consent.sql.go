@@ -25,6 +25,20 @@ func (q *Queries) DeleteSAMLConsent(ctx context.Context, arg DeleteSAMLConsentPa
 	return err
 }
 
+const deleteSAMLConsentsBySP = `-- name: DeleteSAMLConsentsBySP :execrows
+DELETE FROM saml_consent WHERE sp_id = $1
+`
+
+// Drops every consent to one SP, when its assertions go to a new ACS host or
+// carry attributes the consenting users were never shown (PHB-226).
+func (q *Queries) DeleteSAMLConsentsBySP(ctx context.Context, spID int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSAMLConsentsBySP, spID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const hasSAMLConsent = `-- name: HasSAMLConsent :one
 SELECT EXISTS (
   SELECT 1 FROM saml_consent WHERE account_id = $1 AND sp_id = $2

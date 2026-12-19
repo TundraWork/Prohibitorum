@@ -24,8 +24,8 @@ All management and delegated routes use the `/api/prohibitorum` prefix. Administ
 | GET | `/api/prohibitorum/oidc-applications` | assigned | List all clients for admins, or assigned clients for other accounts. `client_secret_hash` never returned. |
 | GET | `/api/prohibitorum/oidc-applications/{clientId}` | assigned | Get one assigned client. Same no-secret guarantee. |
 | POST | `/api/prohibitorum/oidc-applications` | 🔓 | Create a client. Confidential clients (`public: false`): generates a 32-byte `crypto/rand` secret, returns it in `secret` **once only** — only the argon2id hash is persisted. Public clients return no secret. |
-| PUT | `/api/prohibitorum/oidc-applications/{clientId}` | assigned | Full replacement of mutable config fields (display name, redirect URIs, scopes, etc). Does not touch the client secret. Scopes are the fixed set (`openid`, `profile`, `email`, `offline_access`, `groups`) plus `identity:<slug>` for an existing provider; anything else, on create or update, is `bad_request` (400). |
-| PUT | `/api/prohibitorum/oidc-applications/{clientId}/identity-projection` | assigned | Replace the current subject source and claim aliases without sudo. Body: `{"subjectSource":"sub|username|verified_email","claimAliases":{"output":"name|preferred_username|email|picture"}}`. Use an empty object to clear aliases. |
+| PUT | `/api/prohibitorum/oidc-applications/{clientId}` | assigned | Full replacement of mutable config fields (display name, redirect URIs, scopes, etc). Does not touch the client secret. Scopes are the fixed set (`openid`, `profile`, `email`, `offline_access`, `groups`) plus `identity:<slug>` for an existing provider; anything else, on create or update, is `bad_request` (400). Only an admin may change `requireConsent`, or the redirect URIs of a client with `requireConsent: false`; an assigned account gets `403 permission_denied`. When the new redirect URIs name a host the old ones did not, the client's stored consents are deleted in the same write, so each user is asked again. |
+| PUT | `/api/prohibitorum/oidc-applications/{clientId}/identity-projection` | assigned | Replace the current subject source and claim aliases without sudo. Body: `{"subjectSource":"sub|username|verified_email","claimAliases":{"output":"name|preferred_username|email|picture"}}`. Use an empty object to clear aliases. An alias adds a claim under a new name and cannot replace one that identifies the user or carries their authorization: `email`, `email_verified`, `preferred_username`, `username`, `role`, `groups`, `attributes`, `identities` and the token's own claims are rejected (`bad_request`). |
 | POST | `/api/prohibitorum/oidc-applications/rotate-secret` | assigned + 🔐 | Body: `{"clientId": "..."}`. Generates and stores a new secret; returns new cleartext in `secret` **once only**. Guaranteed ≠ previous secret. |
 | POST | `/api/prohibitorum/oidc-applications/delete` | assigned + 🔐 | Body: `{"clientId": "..."}`. Hard-deletes the client row. |
 | POST | `/api/prohibitorum/oidc-applications/set-disabled` | assigned | Body: `{"clientId":"...","disabled":<boolean>}`. Reversibly disables or enables an OIDC application. |
@@ -42,7 +42,7 @@ Forward-auth applications are distinct from normal OIDC application administrati
 | GET | `/api/prohibitorum/forward-auth-apps` | assigned | List all apps for admins, or assigned apps for other accounts. |
 | GET | `/api/prohibitorum/forward-auth-apps/{clientId}` | assigned | Get one assigned app. |
 | POST | `/api/prohibitorum/forward-auth-apps` | 🔓 | Create an app and its fixed OIDC-client configuration. |
-| PUT | `/api/prohibitorum/forward-auth-apps/{clientId}` | assigned | Replace mutable forward-auth configuration (`displayName`, `host`). |
+| PUT | `/api/prohibitorum/forward-auth-apps/{clientId}` | assigned | Replace mutable forward-auth configuration (`displayName`, `host`). A forward-auth app never asks for consent, so only an admin may change `host`; an assigned account gets `403 permission_denied`. |
 | PUT | `/api/prohibitorum/forward-auth-apps/{clientId}/identity-projection` | assigned | Replace the current `Remote-User` source without sudo. Body: `{"remoteUserSource":"sub|username|verified_email"}`. |
 | POST | `/api/prohibitorum/forward-auth-apps/set-disabled` | assigned | Body: `{"clientId":"...","disabled":<boolean>}`. |
 | POST | `/api/prohibitorum/forward-auth-apps/delete` | assigned + 🔐 | Body: `{"clientId":"..."}`. Hard-delete the app. |
@@ -58,8 +58,8 @@ Forward-auth applications are distinct from normal OIDC application administrati
 | GET | `/api/prohibitorum/saml-applications` | assigned | List all registered SPs for admins, or assigned SPs for other accounts. |
 | GET | `/api/prohibitorum/saml-applications/{id}` | assigned | Get one assigned SP by numeric ID. |
 | POST | `/api/prohibitorum/saml-applications` | 🔓 | Register a new SP. Accepts optional raw SAML metadata XML in `metadataXml` for ACS + cert ingestion (same path as `saml-sp create --metadata-file`). |
-| PUT | `/api/prohibitorum/saml-applications/{id}` | assigned | Update SP config (display name, attribute map, session lifetime, etc). |
-| POST | `/api/prohibitorum/saml-applications/{id}/reingest-metadata` | assigned | Re-parse fresh SAML metadata XML for an existing SP (updates ACS endpoints + signing certs). |
+| PUT | `/api/prohibitorum/saml-applications/{id}` | assigned | Update SP config (display name, attribute map, session lifetime, etc). When the attribute map releases an attribute (a name and its source) the old map did not, the SP's stored consents are deleted in the same write. |
+| POST | `/api/prohibitorum/saml-applications/{id}/reingest-metadata` | assigned | Re-parse fresh SAML metadata XML for an existing SP (updates ACS endpoints + signing certs). When the new ACS endpoints name a host the old ones did not, the SP's stored consents are deleted in the same write. |
 | POST | `/api/prohibitorum/saml-applications/delete` | assigned + 🔐 | Body: `{"id": <int>}`. Hard-deletes the SP row and child rows (`saml_sp_acs`, `saml_sp_key`). |
 | POST | `/api/prohibitorum/saml-applications/set-disabled` | assigned | Body: `{"id":<integer>,"disabled":<boolean>}`. Reversibly disables or enables an SP. |
 | GET | `/api/prohibitorum/saml-applications/{id}/managers` | 🔓 | List manager assignments. |
@@ -195,7 +195,7 @@ For each of `oidc-client --client-id`, `forward-auth-app --client-id`, and `saml
 | GET | `/api/prohibitorum/identity-providers` | 🔓 | List providers with protocol, readiness, secret status, operator support, and searchable fields. Sealed secrets are never returned. |
 | GET | `/api/prohibitorum/identity-providers/{slug}` | 🔓 | Get one provider. Same no-secret guarantee. |
 | POST | `/api/prohibitorum/identity-providers` | 🔓 | Create a provider with `protocol` (`oidc`, `steam`, or `vrchat`), provider-specific `config`, optional sealed material, a mode, and the `allowSignIn` switch (default: on for every protocol except VRChat, which starts off). `auto_provision` requires sign-in on. |
-| PUT | `/api/prohibitorum/identity-providers/{slug}` | 🔓 | Replace mutable display name, mode, `allowSignIn`, and provider-specific config without replacing sealed material. Omitting `allowSignIn` keeps its stored value. |
+| PUT | `/api/prohibitorum/identity-providers/{slug}` | 🔐 | Replace mutable display name, mode, `allowSignIn`, and provider-specific config without replacing sealed material. Omitting `allowSignIn` keeps its stored value. |
 | POST | `/api/prohibitorum/identity-providers/rotate-secret` | 🔓 | Replace and seal OIDC/Steam secret material, including a secret stored for later use by a public OIDC client. |
 | POST | `/api/prohibitorum/identity-providers/set-disabled` | 🔓 | Reversibly hide a provider from sign-in and block all new flows. |
 | POST | `/api/prohibitorum/identity-providers/delete` | 🔐 | Hard-delete a provider and its linked `account_identity` rows. |
@@ -409,14 +409,14 @@ An id that belongs to another account answers 404. Every mutation writes an audi
 | Method | Path | Gate | Notes |
 |--------|------|------|-------|
 | GET | `/api/prohibitorum/accounts/{id}/emails` | admin | `{emails, limit}`; same ordering; `verifiedBy` carries the asserting admin's username for `verifiedVia=admin`. |
-| POST | `/api/prohibitorum/accounts/{id}/emails` | admin | Body `{"address", "verified?", "primary?"}`. `primary` without `verified` is 422. 201. 409 `email_taken` when another account already verified the address. |
-| POST | `/api/prohibitorum/accounts/{id}/emails/{emailId}/verify` | admin | Admin assertion (`verified_via=admin`, operator recorded). 200. 409 `email_taken`. |
-| POST | `/api/prohibitorum/accounts/{id}/emails/{emailId}/primary` | admin | 200 with the refreshed list. 409 `email_not_verified_for_primary`. |
-| DELETE | `/api/prohibitorum/accounts/{id}/emails/{emailId}` | admin | 204. May remove the primary: the earliest-verified remaining address is promoted, or the account keeps no primary. |
+| POST | `/api/prohibitorum/accounts/{id}/emails` | admin (+ sudo when `verified`) | Body `{"address", "verified?", "primary?"}`. `primary` without `verified` is 422. 201. 409 `email_taken` when another account already verified the address. |
+| POST | `/api/prohibitorum/accounts/{id}/emails/{emailId}/verify` | admin + sudo | Admin assertion (`verified_via=admin`, operator recorded). 200. 409 `email_taken`. |
+| POST | `/api/prohibitorum/accounts/{id}/emails/{emailId}/primary` | admin + sudo | 200 with the refreshed list. 409 `email_not_verified_for_primary`. |
+| DELETE | `/api/prohibitorum/accounts/{id}/emails/{emailId}` | admin (+ sudo when verified) | 204. May remove the primary: the earliest-verified remaining address is promoted, or the account keeps no primary. |
 | GET | `/api/prohibitorum/admin/settings/mail` | admin | `{configured, host?, port?, security?, from?}` — credentials never returned. |
 | POST | `/api/prohibitorum/admin/settings/mail/test` | admin | Body `{"to", "locale?"}`. Sends a test mail; 5 per admin per minute. 202. 422 `email_invalid`; 409 `email_delivery_unavailable`; 502 `email_delivery_failed`; 429 `rate_limited`. |
 
-Admin email routes are admin-only but never sudo-gated. `PUT /accounts/{id}` does not accept an `email` field; addresses are managed through the routes above, and `AccountView` carries `primaryEmail?`.
+A verified address is an identity applications can match on, so the admin routes that assert, promote or remove one need a fresh sudo grant (`401 sudo_required` otherwise); adding or removing an unverified address does not. `PUT /accounts/{id}` does not accept an `email` field; addresses are managed through the routes above, and `AccountView` carries `primaryEmail?`.
 
 ## Personal access tokens (self-service)
 
@@ -585,7 +585,7 @@ With `prompt=none`, a hint (`id_token_hint` or `login_hint`) gets an answer only
 
 The access policy, `max_age` / `prompt=login`, consent and the authorization code then apply to the chosen account's session, so the ID token's `sid` is that session. A re-authentication bounce carries `login_hint=<the account's username>`; signing in again as an account already on the browser is never refused by the limit and keeps its place. Discovery lists `select_account` in `prompt_values_supported`.
 
-`/saml/sso` and `/saml/sso/init`: with more than one account and no valid `account_choice`, the browser goes to the chooser and resumes at the same address the sign-in would return to (the original URL for the Redirect binding, `/saml/sso?post=<key>` for the POST binding); `account_choice` is appended after the signed query string, as `reauth` is. `IsPassive` with several accounts and no choice answers `NoPassive`. `ForceAuthn` re-authenticates the chosen account, with its username filled in. `/saml/sso/resume?ticket=` uses the account bound to the consent ticket; with an `account_choice` for a different account it consumes the old consent ticket, checks access for the chosen account, and then either asks that account for consent or issues its assertion.
+`/saml/sso` and `/saml/sso/init`: with more than one account and no valid `account_choice`, the browser goes to the chooser and resumes at the same address the sign-in would return to (the original URL for the Redirect binding, `/saml/sso?post=<key>` for the POST binding); `account_choice` is appended after the signed query string, as `reauth` is. `IsPassive` with several accounts and no choice answers `NoPassive`, and so does `IsPassive` from an account that has not consented to the SP, since the consent page cannot be shown. `ForceAuthn` re-authenticates the chosen account, with its username filled in. `/saml/sso/resume?ticket=` uses the account bound to the consent ticket; with an `account_choice` for a different account it consumes the old consent ticket, checks access for the chosen account, and then either asks that account for consent or issues its assertion.
 
 `GET /api/prohibitorum/require-identity` uses the same order (ticket kind `require_identity`). Forward auth signs in to its domain through `/oauth/authorize`, so the same choice applies there.
 
@@ -758,19 +758,27 @@ caller's session and role. Without a grant these return
   session claims the approving session's `amr` and upstream identity
   provider, not a hardware key it never used.
 - Deleting an OIDC, forward-auth or SAML application; rotating an OIDC client
-  secret; deleting an identity provider.
+  secret; editing or deleting an identity provider (its configuration decides
+  which upstream accounts sign in as the local accounts linked to it).
 - Generating, activating or retiring a signing key.
 - Lifting an account's sign-in locks (`/accounts/sign-in-locks/clear`).
 - Deleting an account, reissuing its registration link, and changing its role:
   `PUT /accounts/{id}` asks for sudo only when `role` differs from the
   account's current role, so a profile edit with the same role needs none.
+  Creating an invitation with `role: "admin"` grants the same role and asks
+  too; outside the sudo window `GET /invitations` omits the `token` and `url`
+  of admin invitations.
+- Asserting, promoting or removing another account's verified email address:
+  verifying an address and making it primary, adding one with `verified`, and
+  deleting a verified one.
 
 Renaming a passkey, ending your own sessions and revoking consent stay ordinary.
 Disabling an account, revoking another account's passkeys, PATs or sessions,
-invitations, instance settings, groups, application create/edit and managers,
-icons, identity-provider configuration and secrets, the VRChat operator
-session, and the request-diagnostic lookup need no sudo, so a `full` PAT can
-call them within the owner's role.
+user invitations, unverified email addresses, instance settings, groups,
+application create/edit and managers, icons, identity-provider creation,
+secrets and enablement, the VRChat operator session, and the
+request-diagnostic lookup need no sudo, so a `full` PAT can call them within
+the owner's role.
 
 ### Upstream OIDC endpoint configuration
 

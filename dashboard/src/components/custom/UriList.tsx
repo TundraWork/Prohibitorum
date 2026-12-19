@@ -32,6 +32,10 @@ export function uriRowProblem(problem: ListProblem) {
  * The input and its button share one centre line, and a row's message is drawn
  * under the row so it never pushes the button out of line. The value is kept
  * exactly as typed and saved in the order shown.
+ *
+ * A list the reader may not change is `isReadOnly`: the addresses stay
+ * selectable for copying, the add and remove buttons stay visible and
+ * disabled, and the caller says why in `description`.
  */
 export function UriList({
   label,
@@ -40,6 +44,7 @@ export function UriList({
   placeholder,
   minRows = 0,
   minRowsReason,
+  isReadOnly = false,
 }: {
   /** The list's name, also used to name each input for assistive technology. */
   label: string;
@@ -53,6 +58,7 @@ export function UriList({
   minRows?: number;
   /** Why the last rows cannot be removed, for the disabled remove button. */
   minRowsReason?: ReactNode;
+  isReadOnly?: boolean;
 }) {
   return (
     <RowsField<string>
@@ -60,7 +66,10 @@ export function UriList({
       description={description}
       removePlacement="inRow"
       minRows={minRows}
-      minRowsReason={minRowsReason}
+      // A locked list's buttons are disabled for the reason in its
+      // description, not for the minimum.
+      minRowsReason={isReadOnly ? undefined : minRowsReason}
+      isDisabled={isReadOnly}
       emptyRow={() => ""}
       addLabel={addLabel}
       renderRow={(_row, index, error, problem, remove) => (
@@ -70,6 +79,7 @@ export function UriList({
           placeholder={placeholder}
           error={error}
           isInvalid={problem !== undefined}
+          isReadOnly={isReadOnly}
           remove={remove}
         />
       )}
@@ -83,6 +93,7 @@ function UriRow({
   placeholder,
   error,
   isInvalid,
+  isReadOnly,
   remove,
 }: {
   index: number;
@@ -91,6 +102,7 @@ function UriRow({
   /** The row's complaint, already worded, to draw under the row. */
   error: ReactNode;
   isInvalid: boolean;
+  isReadOnly: boolean;
   /** The row's remove button, bound to it by `RowsField`. */
   remove: ReactNode;
 }) {
@@ -104,7 +116,7 @@ function UriRow({
   if (value === undefined) return null;
 
   const update = (next: string) => {
-    if (form.state.isSubmitting) return;
+    if (form.state.isSubmitting || isReadOnly) return;
     // Editing a row clears the server's complaint about the whole field, the
     // way a field's own error clears on the first keystroke.
     field.setErrorMap({
@@ -126,6 +138,7 @@ function UriRow({
           value={value}
           onValueChange={update}
           disabled={submitting}
+          readOnly={isReadOnly}
           aria-label={i18n._({
             ...rowLabelMessage,
             values: { label, row: index + 1 },

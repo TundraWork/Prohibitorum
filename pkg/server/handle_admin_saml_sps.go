@@ -427,7 +427,25 @@ func (s *Server) handleUpdateSAMLApplicationHTTP(w http.ResponseWriter, r *http.
 		}
 	}
 
-	sp, err := s.queries.UpdateSAMLSP(r.Context(), db.UpdateSAMLSPParams{
+	existing, err := s.queries.GetSAMLSPByID(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeAuthErr(w, samlSPNotFound())
+			return
+		}
+		writeAuthErr(w, fmt.Errorf("handleUpdateSAMLApplication: lookup: %w", err))
+		return
+	}
+	// The update and dropping the consents are one write: a consent given for
+	// the old attributes must not outlive a committed change (PHB-226).
+	tx, err := s.dbPool.Begin(r.Context())
+	if err != nil {
+		writeAuthErr(w, fmt.Errorf("handleUpdateSAMLApplication: begin tx: %w", err))
+		return
+	}
+	defer tx.Rollback(r.Context()) //nolint:errcheck
+	qtx := s.queries.WithTx(tx)
+	sp, err := qtx.UpdateSAMLSP(r.Context(), db.UpdateSAMLSPParams{
 		ID:                        id,
 		DisplayName:               body.DisplayName,
 		NameIDFormat:              body.NameIDFormat,
@@ -444,6 +462,19 @@ func (s *Server) handleUpdateSAMLApplicationHTTP(w http.ResponseWriter, r *http.
 		writeAuthErr(w, fmt.Errorf("handleUpdateSAMLApplication: update: %w", err))
 		return
 	}
+	// A consent names the attributes the user was shown; releasing another
+	// is asked for again.
+	var consentsRevoked int64
+	if addsAttribute(existing.AttributeMap, attrMapBytes) {
+		if consentsRevoked, err = qtx.DeleteSAMLConsentsBySP(r.Context(), id); err != nil {
+			writeAuthErr(w, fmt.Errorf("handleUpdateSAMLApplication: drop consents: %w", err))
+			return
+		}
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		writeAuthErr(w, fmt.Errorf("handleUpdateSAMLApplication: commit: %w", err))
+		return
+	}
 
 	sess := authn.SessionFromContext(r.Context())
 	var actorID *int32
@@ -454,7 +485,7 @@ func (s *Server) handleUpdateSAMLApplicationHTTP(w http.ResponseWriter, r *http.
 		AccountID: actorID,
 		Factor:    audit.FactorSAMLSP,
 		Event:     audit.EventUpdate,
-		Detail:    map[string]any{"sp_id": id, "entity_id": sp.EntityID},
+		Detail:    map[string]any{"sp_id": id, "entity_id": sp.EntityID, "consents_revoked": consentsRevoked},
 	})
 
 	acs, _ := s.queries.ListSAMLSPACSEndpoints(r.Context(), sp.ID)
@@ -532,6 +563,14 @@ func (s *Server) handleReingestSAMLApplicationHTTP(w http.ResponseWriter, r *htt
 	defer tx.Rollback(r.Context()) //nolint:errcheck
 
 	qtx := s.queries.WithTx(tx)
+	// A consent names the ACS host the user was shown; a new one is asked for
+	// again (PHB-226). Read the current endpoints inside the transaction,
+	// before they are replaced.
+	oldACS, err := qtx.ListSAMLSPACSEndpoints(r.Context(), id)
+	if err != nil {
+		writeAuthErr(w, fmt.Errorf("handleReingestSAMLApplication: list acs: %w", err))
+		return
+	}
 	// Delete children first, then re-insert from fresh metadata.
 	if err := qtx.DeleteSAMLSPACSByID(r.Context(), id); err != nil {
 		writeAuthErr(w, fmt.Errorf("handleReingestSAMLApplication: delete acs: %w", err))
@@ -563,6 +602,21 @@ func (s *Server) handleReingestSAMLApplicationHTTP(w http.ResponseWriter, r *htt
 			return
 		}
 	}
+	oldLocations := make([]string, 0, len(oldACS))
+	for _, a := range oldACS {
+		oldLocations = append(oldLocations, a.Location)
+	}
+	newLocations := make([]string, 0, len(acs))
+	for _, a := range acs {
+		newLocations = append(newLocations, a.Location)
+	}
+	var consentsRevoked int64
+	if addsHost(oldLocations, newLocations) {
+		if consentsRevoked, err = qtx.DeleteSAMLConsentsBySP(r.Context(), id); err != nil {
+			writeAuthErr(w, fmt.Errorf("handleReingestSAMLApplication: drop consents: %w", err))
+			return
+		}
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		writeAuthErr(w, fmt.Errorf("handleReingestSAMLApplication: commit: %w", err))
 		return
@@ -577,7 +631,7 @@ func (s *Server) handleReingestSAMLApplicationHTTP(w http.ResponseWriter, r *htt
 		AccountID: actorID,
 		Factor:    audit.FactorSAMLSP,
 		Event:     audit.EventUpdate,
-		Detail:    map[string]any{"sp_id": id, "entity_id": sp.EntityID, "action": "reingest_metadata"},
+		Detail:    map[string]any{"sp_id": id, "entity_id": sp.EntityID, "action": "reingest_metadata", "consents_revoked": consentsRevoked},
 	})
 
 	newACS, _ := s.queries.ListSAMLSPACSEndpoints(r.Context(), id)

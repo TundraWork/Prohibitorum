@@ -59,10 +59,59 @@ func withAdminEmailServerDB(t *testing.T, fn func(ctx context.Context, s *Server
 		branding:    branding.NewWithStore("Config Name", &fakeBrandingStore{name: ptr("Branded Name")}),
 	}
 	s.meEmailTxRunnerOverride = poolTxRunner{fallback: tx}
+	// Inside the sudo window: asserting, promoting and removing verified
+	// addresses take sudo (PHB-205). withoutSudo drops it for the tests that
+	// check the gate.
 	fn(authn.WithSession(ctx, &authn.Session{
 		Account: &db.Account{ID: admin, Role: "admin"},
-		Data:    &authn.SessionData{},
+		Data:    &authn.SessionData{SudoUntil: time.Now().Add(time.Hour)},
 	}), s, admin, target)
+}
+
+// withoutSudo returns ctx with the same admin session outside its sudo window.
+func withoutSudo(ctx context.Context) context.Context {
+	sess := authn.SessionFromContext(ctx)
+	return authn.WithSession(ctx, &authn.Session{Account: sess.Account, Data: &authn.SessionData{}})
+}
+
+// TestAdminEmailVerifiedWritesNeedSudo: outside the sudo window an admin can
+// still add and remove unverified addresses, but cannot add one as verified
+// or primary, nor remove a verified one, so a verified address cannot be
+// moved from one account to another without sudo (PHB-205). Verify and
+// primary are sudo-gated at the route (admin_route_policy_test.go).
+func TestAdminEmailVerifiedWritesNeedSudo(t *testing.T) {
+	withAdminEmailServerDB(t, func(ctx context.Context, s *Server, admin, target int32) {
+		noSudo := withoutSudo(ctx)
+		for _, tc := range []struct {
+			name              string
+			verified, primary bool
+		}{{"verified", true, false}, {"verified primary", true, true}} {
+			in := &addAccountEmailIn{ID: admin}
+			in.Body.Address = "moved@example.test"
+			in.Body.Verified, in.Body.Primary = tc.verified, tc.primary
+			if _, err := s.handleAddAccountEmail(noSudo, in); publicCode(t, err) != "sudo_required" {
+				t.Fatalf("add %s without sudo: err = %v, want sudo_required", tc.name, err)
+			}
+		}
+
+		unverified := &addAccountEmailIn{ID: target}
+		unverified.Body.Address = "plain@example.test"
+		out, err := s.handleAddAccountEmail(noSudo, unverified)
+		if err != nil {
+			t.Fatalf("add unverified without sudo: %v", err)
+		}
+		if _, err := s.handleDeleteAccountEmail(noSudo, &deleteAccountEmailIn{ID: target, EmailID: out.Body.ID}); err != nil {
+			t.Fatalf("delete unverified without sudo: %v", err)
+		}
+
+		verified := adminAdd(t, ctx, s, target, "victim@example.test")
+		if _, err := s.handleDeleteAccountEmail(noSudo, &deleteAccountEmailIn{ID: target, EmailID: verified}); publicCode(t, err) != "sudo_required" {
+			t.Fatalf("delete verified without sudo: err = %v, want sudo_required", err)
+		}
+		if primary, err := s.queries.GetAccountPrimaryEmail(ctx, target); err != nil || primary != "victim@example.test" {
+			t.Fatalf("victim primary after refused delete = %q, %v", primary, err)
+		}
+	})
 }
 
 func TestAdminAddVerifyAndPrimary(t *testing.T) {
