@@ -1,6 +1,10 @@
 package session
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,6 +31,9 @@ const (
 	// PairingCookieName carries the browser secret of a device pairing the
 	// browser started (see PairingCookie).
 	PairingCookieName = "prohibitorum_pairing"
+	// BrowserCookieName carries a random value that identifies this browser
+	// to the sign-in throttle (see BrowserCookie).
+	BrowserCookieName = "prohibitorum_browser"
 )
 
 // CookieNameFor returns the deployment-appropriate name for one of the base
@@ -307,4 +314,52 @@ func ClearedPairingCookie(cfg *configx.Config) *http.Cookie {
 	c := PairingCookie(cfg, "", 0)
 	c.MaxAge = -1
 	return c
+}
+
+// BrowserCookie identifies the browser to the sign-in throttle. It is set when
+// an account signs in, and the server remembers (by BrowserKey) which accounts
+// signed in on it: those accounts' failed attempts from this browser are
+// counted apart from everyone else's, so failures elsewhere cannot lock the
+// owner out here (PHB-245). It authenticates nothing. Lax so it also arrives
+// on the federation callback's top-level navigation.
+func BrowserCookie(cfg *configx.Config, value string) *http.Cookie {
+	return &http.Cookie{
+		Name:     CookieNameFor(cfg, BrowserCookieName),
+		Value:    value,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   secureCookies(cfg),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(authn.TrustedBrowserMaxAge.Seconds()),
+	}
+}
+
+// NewBrowserCookieValue returns a fresh browser cookie value: 32 random
+// bytes, base64url.
+func NewBrowserCookieValue() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// BrowserKey is the stored form of a browser cookie value: hex SHA-256. An
+// empty or implausible value has no key.
+func BrowserKey(value string) string {
+	if len(value) < 32 || len(value) > 128 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+// BrowserKeyFromRequest returns the BrowserKey of the request's browser
+// cookie, or "".
+func BrowserKeyFromRequest(cfg *configx.Config, r *http.Request) string {
+	c, err := r.Cookie(CookieNameFor(cfg, BrowserCookieName))
+	if err != nil {
+		return ""
+	}
+	return BrowserKey(c.Value)
 }

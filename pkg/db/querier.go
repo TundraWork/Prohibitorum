@@ -17,21 +17,6 @@ type Querier interface {
 	// Writes (or overwrites) the verified-identity snapshot onto the invite.
 	// Never consumes the row; the same conditions as LockInviteEnrollmentForUpdate.
 	AttachInviteIdentity(ctx context.Context, arg AttachInviteIdentityParams) (Enrollment, error)
-	//
-	// Atomic increment + lockout-from-just-incremented-count. The previous
-	// read-then-UPSERT path lost increments under K-way concurrency (K callers
-	// all read the same prior count, then last-write-wins clobbered to count+1)
-	// and worse, picked the lockout duration off the racing snapshot rather than
-	// the post-increment value. This single round-trip carries the full
-	// exponential-backoff schedule as a bigint[] of microsecond durations; the
-	// CASE clauses index into it using auth_throttle.failed_attempts + 1, which
-	// Postgres evaluates against the just-incremented row.
-	//
-	// $3 layout: schedule[i] is the lockout duration (in microseconds) applied
-	// on the i-th failure (1-indexed). 0 means "no lockout yet — still in the
-	// free-attempt prefix". Indexing past the array clamps to the last entry,
-	// matching the Go-side schedule-walk semantics.
-	BumpAuthThrottle(ctx context.Context, arg BumpAuthThrottleParams) (BumpAuthThrottleRow, error)
 	ClearAccountPrimaryEmail(ctx context.Context, id int32) error
 	ClearActiveAvatar(ctx context.Context, arg ClearActiveAvatarParams) error
 	ClearManualDecision(ctx context.Context, arg ClearManualDecisionParams) (int64, error)
@@ -122,6 +107,7 @@ type Querier interface {
 	DeleteSAMLSPKeysByID(ctx context.Context, spID int64) error
 	DeleteSAMLSessionsBySession(ctx context.Context, sessionID string) error
 	DeleteTOTPCredential(ctx context.Context, accountID int32) error
+	DeleteTrustedBrowsersForAccount(ctx context.Context, accountID int32) error
 	DeleteUpstreamIDP(ctx context.Context, id int64) error
 	DemoteActiveSigningKey(ctx context.Context, retireAfter pgtype.Timestamptz) error
 	GetAccountAccessFacts(ctx context.Context, accountID int32) (GetAccountAccessFactsRow, error)
@@ -213,6 +199,7 @@ type Querier interface {
 	IsJTIRevoked(ctx context.Context, jti string) (bool, error)
 	IsOIDCClientManager(ctx context.Context, arg IsOIDCClientManagerParams) (bool, error)
 	IsSAMLSPManager(ctx context.Context, arg IsSAMLSPManagerParams) (bool, error)
+	IsTrustedBrowser(ctx context.Context, arg IsTrustedBrowserParams) (bool, error)
 	// Primary first, the rest by creation time. verified_provider and
 	// verified_by_username resolve provenance (upstream display name, asserting
 	// admin) so views can show it without a second query.
@@ -223,6 +210,8 @@ type Querier interface {
 	ListActiveAccountAccessFactsPage(ctx context.Context, arg ListActiveAccountAccessFactsPageParams) ([]ListActiveAccountAccessFactsPageRow, error)
 	ListAllSigningKeys(ctx context.Context, arg ListAllSigningKeysParams) ([]SigningKey, error)
 	ListAllUpstreamIDPs(ctx context.Context, arg ListAllUpstreamIDPsParams) ([]UpstreamIdp, error)
+	// The account's active sign-in locks, for the admin view.
+	ListAuthThrottleLocks(ctx context.Context, accountID int32) ([]ListAuthThrottleLocksRow, error)
 	// LEFT JOIN so the 'user' row (NULL idp_id) is kept with an empty label; the
 	// join is by id (unconditional) so even a disabled upstream's inherited avatar
 	// still resolves its display name. The upload comes first, then the upstreams
@@ -307,8 +296,14 @@ type Querier interface {
 	PickFallbackPrimary(ctx context.Context, arg PickFallbackPrimaryParams) (PickFallbackPrimaryRow, error)
 	PromoteSigningKey(ctx context.Context, kid string) (SigningKey, error)
 	PruneExpiredRevokedJTI(ctx context.Context) error
+	// Forgets browsers that have not signed in to the account for longer than the
+	// browser cookie lives.
+	PruneTrustedBrowsers(ctx context.Context, arg PruneTrustedBrowsersParams) error
 	ReconcileRetiredSigningKeys(ctx context.Context) (int64, error)
 	RefreshVRChatOperatorSecret(ctx context.Context, arg RefreshVRChatOperatorSecretParams) (UpstreamIdp, error)
+	// Gives back a charge whose credential was never checked (no hash slot, or
+	// the request ended). The lock it set stays: it only shortens the next wait.
+	ReleaseAuthAttempt(ctx context.Context, arg ReleaseAuthAttemptParams) error
 	RemoveOIDCClientManager(ctx context.Context, arg RemoveOIDCClientManagerParams) (int64, error)
 	RemoveSAMLSPManager(ctx context.Context, arg RemoveSAMLSPManagerParams) (int64, error)
 	// Drops one scope from every stored consent; see RemoveScopeFromOIDCClients.
@@ -319,6 +314,21 @@ type Querier interface {
 	RemoveScopeFromOIDCClients(ctx context.Context, scope string) (int64, error)
 	ReplaceOIDCAppGroups(ctx context.Context, arg ReplaceOIDCAppGroupsParams) ([]UserGroup, error)
 	ReplaceSAMLAppGroups(ctx context.Context, arg ReplaceSAMLAppGroupsParams) ([]UserGroup, error)
+	//
+	// Charges one attempt to (account, factor, bucket) before the credential is
+	// checked, in one statement: it succeeds only while the bucket is not locked,
+	// and the count and the lock it sets for the next attempt come from the same
+	// row version. Concurrent attempts serialize on the row lock that ON CONFLICT
+	// takes, and each sees the lock the one before it set, so a burst gets no more
+	// evaluations than the schedule allows (PHB-201). A failed attempt then needs
+	// no further write; a successful one deletes the row (ResetAuthThrottle).
+	//
+	// schedule_micros[i] is the lock (in microseconds) applied once the i-th
+	// consecutive attempt has been charged (1-indexed; 0 = no lock yet); indexing
+	// past the end clamps to the last entry. A bucket whose last attempt is older
+	// than quiet_micros starts over at 1. No row is returned while the bucket is
+	// locked.
+	ReserveAuthAttempt(ctx context.Context, arg ReserveAuthAttemptParams) (ReserveAuthAttemptRow, error)
 	ResetAuthThrottle(ctx context.Context, arg ResetAuthThrottleParams) error
 	RetireSigningKey(ctx context.Context, arg RetireSigningKeyParams) (SigningKey, error)
 	RevokeAllSessionsByAccount(ctx context.Context, accountID int32) error
@@ -349,6 +359,8 @@ type Querier interface {
 	SetUnsplashKey(ctx context.Context, arg SetUnsplashKeyParams) error
 	SetUpstreamIDPDisabled(ctx context.Context, arg SetUpstreamIDPDisabledParams) (UpstreamIdp, error)
 	TouchPATLastUsed(ctx context.Context, id int32) error
+	// Records that the browser signed in to the account.
+	TouchTrustedBrowser(ctx context.Context, arg TouchTrustedBrowserParams) error
 	UpdateAccount(ctx context.Context, arg UpdateAccountParams) (Account, error)
 	UpdateAccountDisplayName(ctx context.Context, arg UpdateAccountDisplayNameParams) error
 	UpdateAccountIdentityVerifiedData(ctx context.Context, arg UpdateAccountIdentityVerifiedDataParams) error

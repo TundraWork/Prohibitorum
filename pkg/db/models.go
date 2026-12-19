@@ -68,6 +68,8 @@ type AuthThrottle struct {
 	FailedAttempts int32              `json:"failedAttempts"`
 	WindowStart    pgtype.Timestamptz `json:"windowStart"`
 	LockedUntil    pgtype.Timestamptz `json:"lockedUntil"`
+	Bucket         string             `json:"bucket"`
+	LastAttemptAt  pgtype.Timestamptz `json:"lastAttemptAt"`
 }
 
 type CredentialEvent struct {
@@ -366,6 +368,13 @@ type TotpCredential struct {
 	LastStep    int64              `json:"lastStep"`
 	ConfirmedAt pgtype.Timestamptz `json:"confirmedAt"`
 	CreatedAt   pgtype.Timestamptz `json:"createdAt"`
+}
+
+type TrustedBrowser struct {
+	AccountID   int32              `json:"accountId"`
+	BrowserHash string             `json:"browserHash"`
+	CreatedAt   pgtype.Timestamptz `json:"createdAt"`
+	LastSeenAt  pgtype.Timestamptz `json:"lastSeenAt"`
 }
 
 type UpstreamIdp struct {

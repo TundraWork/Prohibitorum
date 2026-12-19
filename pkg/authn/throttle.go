@@ -1,25 +1,26 @@
 // Package authn — throttle.go
 //
-// Persistent exponential-backoff helper around the auth_throttle table.
-// Used by the password, TOTP, and recovery-code verify paths, plus the
-// sudo step-up paths for those factors. All schedule decisions live in
-// configx; this file only walks the schedule and persists state.
+// Persistent exponential-backoff lockout around the auth_throttle table, for
+// the password, TOTP and recovery-code checks (sign-in and sudo step-up). All
+// schedule decisions live in configx; this file walks the schedule and
+// persists state.
 //
 // Semantics:
 //
-//   - CheckLocked is read-only; it returns the remaining lockout duration
-//     paired with ErrFactorLocked, or (0, nil) when the (account, factor)
-//     pair has no row or has an expired lockout.
-//   - RegisterFailure delegates the increment AND the lockout-deadline
-//     computation to a single Postgres round-trip (BumpAuthThrottle). The
-//     pre-bundle code did read-then-UPSERT, which under K-way concurrency
-//     both lost increments (K racers all read the same prior count) and
-//     picked the lockout from the racing snapshot rather than the
-//     post-increment value. The schedule travels as a bigint[] of
-//     microsecond durations; SQL indexes into it via the just-incremented
-//     failed_attempts so the lockout always matches the persisted counter.
-//   - Reset deletes the row on a successful verify. Idempotent — the
-//     underlying DELETE is a no-op against a missing row.
+//   - Begin charges one attempt BEFORE the credential is checked, in a single
+//     statement (ReserveAuthAttempt) that refuses while the bucket is locked.
+//     Concurrent attempts serialize on the row, so a burst gets no more
+//     credential checks than the schedule allows (PHB-201). The caller then
+//     reports the outcome on the returned Attempt: Succeeded deletes the row,
+//     Failed leaves the charge in place, NotChecked gives it back when the
+//     credential was never checked (no hash slot, or the request ended).
+//   - Counts live per (account, factor, bucket). A browser that has signed in
+//     to the account (trusted_browser, keyed by the browser cookie's digest
+//     in the request context) has its own bucket; every other browser shares
+//     the '' bucket. Failures from elsewhere therefore cannot lock the owner
+//     out of a browser they already use, while the shared bucket keeps its
+//     strict limit on everyone else (PHB-245).
+//   - A bucket whose last attempt is older than the quiet period starts over.
 package authn
 
 import (
@@ -34,32 +35,40 @@ import (
 )
 
 // ThrottleQueries is the locally-declared subset of db.Querier the throttle
-// needs. Tests supply an in-memory fake without re-implementing the full
-// sqlc-generated surface (mirrors the SessionQueries pattern in pkg/session).
+// needs. Tests supply authntest.ThrottleStore.
 type ThrottleQueries interface {
 	GetAuthThrottle(ctx context.Context, arg db.GetAuthThrottleParams) (db.AuthThrottle, error)
-	BumpAuthThrottle(ctx context.Context, arg db.BumpAuthThrottleParams) (db.BumpAuthThrottleRow, error)
+	ReserveAuthAttempt(ctx context.Context, arg db.ReserveAuthAttemptParams) (db.ReserveAuthAttemptRow, error)
+	ReleaseAuthAttempt(ctx context.Context, arg db.ReleaseAuthAttemptParams) error
 	ResetAuthThrottle(ctx context.Context, arg db.ResetAuthThrottleParams) error
+	IsTrustedBrowser(ctx context.Context, arg db.IsTrustedBrowserParams) (bool, error)
 }
 
-// Throttle drives the per-(account, factor) lockout state machine.
+// DefaultThrottleQuietPeriod is how long a bucket must see no attempt before
+// its count starts over, when the config leaves it unset.
+const DefaultThrottleQuietPeriod = 24 * time.Hour
+
+// TrustedBrowserMaxAge is how long a browser stays trusted for an account
+// after it last signed in to it; it is also the browser cookie's lifetime.
+const TrustedBrowserMaxAge = 400 * 24 * time.Hour
+
+// Throttle drives the per-(account, factor, bucket) lockout state machine.
 type Throttle struct {
 	q             ThrottleQueries
 	schedule      []time.Duration
 	scheduleMicro []int64
+	quiet         time.Duration
 	audit         audit.Writer
 	now           func() time.Time
 }
 
 // NewThrottle constructs a Throttle with the supplied schedule. The schedule
-// is indexed by (failed_attempts - 1) and clamps to its last entry; an empty
+// is indexed by (attempts - 1) and clamps to its last entry; an empty
 // schedule falls back to a tiny conservative ladder so a misconfigured
 // deployment still gets some back-off.
 //
-// The audit.Writer is used to emit a single EventFactorLocked event on the
-// transition from "unlocked (or expired lockout)" → "now locked". A nil
-// writer is tolerated for tests and pure-helper use; production wiring in
-// pkg/server always supplies one.
+// The audit.Writer records EventFactorLocked when a failed attempt leaves its
+// bucket locked. A nil writer is tolerated for tests and pure-helper use.
 func NewThrottle(q ThrottleQueries, schedule []time.Duration, w audit.Writer) *Throttle {
 	if len(schedule) == 0 {
 		schedule = []time.Duration{0, 0, time.Second, 5 * time.Second, 15 * time.Minute}
@@ -71,83 +80,133 @@ func NewThrottle(q ThrottleQueries, schedule []time.Duration, w audit.Writer) *T
 		}
 		micros[i] = int64(d / time.Microsecond)
 	}
-	return &Throttle{q: q, schedule: schedule, scheduleMicro: micros, audit: w, now: time.Now}
+	return &Throttle{q: q, schedule: schedule, scheduleMicro: micros, quiet: DefaultThrottleQuietPeriod, audit: w, now: time.Now}
 }
 
-// CheckLocked reports whether the (account, factor) pair is currently in a
-// lockout window. Returns (0, nil) when no row exists or the lockout has
-// expired; returns (retryAfter, *AuthError) otherwise so callers can both
-// short-circuit and surface a Retry-After hint.
-func (t *Throttle) CheckLocked(ctx context.Context, accountID int32, factor string) (time.Duration, error) {
-	row, err := t.q.GetAuthThrottle(ctx, db.GetAuthThrottleParams{AccountID: accountID, Factor: factor})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, nil
-		}
-		return 0, err
+// WithQuietPeriod sets how long a bucket must see no attempt before its count
+// starts over; d <= 0 keeps DefaultThrottleQuietPeriod.
+func (t *Throttle) WithQuietPeriod(d time.Duration) *Throttle {
+	if d > 0 {
+		t.quiet = d
 	}
-	if !row.LockedUntil.Valid {
-		return 0, nil
-	}
-	now := t.now()
-	if !row.LockedUntil.Time.After(now) {
-		return 0, nil
-	}
-	retry := row.LockedUntil.Time.Sub(now)
-	return retry, ErrFactorLocked(retry)
+	return t
 }
 
-// RegisterFailure bumps the consecutive-failure counter for (account, factor)
-// in a single atomic SQL round-trip and returns the lockout duration applied
-// (zero when the current attempt is still within the schedule's free-attempt
-// prefix). The schedule is passed by value with the call, so a config reload
-// changes the next failure's behaviour without any cache invalidation.
-//
-// On the transition from "unlocked (or expired lockout)" → "now locked",
-// emits an EventFactorLocked audit event so SOC pipelines can detect
-// lockouts without pattern-matching fail-row counts (Bundle-3 Low-1).
-// The pre-bump read is racy under K-way concurrency — a missed/duplicate
-// emission is acceptable for a defense-in-depth signal; the lockout
-// computation itself remains atomic in BumpAuthThrottle.
-func (t *Throttle) RegisterFailure(ctx context.Context, accountID int32, factor string) (time.Duration, error) {
-	// Snapshot the pre-bump lockout state. A racy read is fine: this only
-	// gates audit emission, not the lockout decision. Worst case is a
-	// missed/duplicate factor_locked event under heavy concurrency.
-	wasLocked := false
-	if prior, perr := t.q.GetAuthThrottle(ctx, db.GetAuthThrottleParams{AccountID: accountID, Factor: factor}); perr == nil {
-		if prior.LockedUntil.Valid && prior.LockedUntil.Time.After(t.now()) {
-			wasLocked = true
-		}
-	}
+type browserKeyCtxKey struct{}
 
-	row, err := t.q.BumpAuthThrottle(ctx, db.BumpAuthThrottleParams{
+// WithBrowserKey records the digest of the request's browser cookie, which
+// selects the throttle bucket of an account that browser has signed in to.
+func WithBrowserKey(ctx context.Context, key string) context.Context {
+	if key == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, browserKeyCtxKey{}, key)
+}
+
+// BrowserKeyFromContext returns the digest WithBrowserKey recorded, or "".
+func BrowserKeyFromContext(ctx context.Context) string {
+	key, _ := ctx.Value(browserKeyCtxKey{}).(string)
+	return key
+}
+
+// bucket names the count this request's attempts for accountID belong to:
+// the browser's own when it has signed in to the account, the shared one
+// otherwise. A failed lookup falls back to the shared bucket, the strict one.
+func (t *Throttle) bucket(ctx context.Context, accountID int32) string {
+	key := BrowserKeyFromContext(ctx)
+	if key == "" {
+		return ""
+	}
+	trusted, err := t.q.IsTrustedBrowser(ctx, db.IsTrustedBrowserParams{
+		AccountID:    accountID,
+		BrowserHash:  key,
+		MaxAgeMicros: int64(TrustedBrowserMaxAge / time.Microsecond),
+	})
+	if err != nil || !trusted {
+		return ""
+	}
+	return key
+}
+
+// Attempt is one credential check charged against a bucket. Report its
+// outcome with exactly one of Succeeded, Failed or NotChecked; an Attempt
+// left unreported counts as failed.
+type Attempt struct {
+	t           *Throttle
+	accountID   int32
+	factor      string
+	bucket      string
+	count       int32
+	lockedUntil time.Time
+}
+
+// Begin charges one attempt at factor for accountID. It returns
+// ErrFactorLocked (with the remaining wait) when the request's bucket is
+// locked, and then no credential may be checked.
+func (t *Throttle) Begin(ctx context.Context, accountID int32, factor string) (*Attempt, error) {
+	bucket := t.bucket(ctx, accountID)
+	row, err := t.q.ReserveAuthAttempt(ctx, db.ReserveAuthAttemptParams{
 		AccountID:      accountID,
 		Factor:         factor,
+		Bucket:         bucket,
 		ScheduleMicros: t.scheduleMicro,
+		QuietMicros:    int64(t.quiet / time.Microsecond),
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		retry := t.retryAfter(ctx, accountID, factor, bucket)
+		return nil, ErrFactorLocked(retry)
+	}
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	if !row.LockedUntil.Valid {
-		return 0, nil
+	a := &Attempt{t: t, accountID: accountID, factor: factor, bucket: bucket, count: row.FailedAttempts}
+	if row.LockedUntil.Valid {
+		a.lockedUntil = row.LockedUntil.Time
 	}
-	retry := row.LockedUntil.Time.Sub(t.now())
-	if !wasLocked {
-		audit.RecordOrLog(ctx, t.audit, audit.Record{
-			AccountID: &accountID,
-			Factor:    audit.Factor(factor),
-			Event:     audit.EventFactorLocked,
-			Detail: map[string]any{
-				"failed_attempts": row.FailedAttempts,
-				"until":           row.LockedUntil.Time,
-			},
-		})
-	}
-	return retry, nil
+	return a, nil
 }
 
-// Reset deletes the throttle row on a successful verify. No-op when the row
-// is already absent.
-func (t *Throttle) Reset(ctx context.Context, accountID int32, factor string) error {
-	return t.q.ResetAuthThrottle(ctx, db.ResetAuthThrottleParams{AccountID: accountID, Factor: factor})
+// retryAfter reads the remaining lock of a bucket Begin found locked. The
+// row can change in between; a vanished or expired lock still answers one
+// second so the caller never sees a zero wait with a lock error.
+func (t *Throttle) retryAfter(ctx context.Context, accountID int32, factor, bucket string) time.Duration {
+	row, err := t.q.GetAuthThrottle(ctx, db.GetAuthThrottleParams{AccountID: accountID, Factor: factor, Bucket: bucket})
+	if err == nil && row.LockedUntil.Valid {
+		if d := row.LockedUntil.Time.Sub(t.now()); d > time.Second {
+			return d
+		}
+	}
+	return time.Second
+}
+
+// Succeeded clears the bucket: the credential was right.
+func (a *Attempt) Succeeded(ctx context.Context) {
+	_ = a.t.q.ResetAuthThrottle(ctx, db.ResetAuthThrottleParams{AccountID: a.accountID, Factor: a.factor, Bucket: a.bucket})
+}
+
+// Failed keeps the charge. When it leaves the bucket locked it records
+// EventFactorLocked: Begin only charges an unlocked bucket, so every such
+// failure is a transition from unlocked to locked.
+func (a *Attempt) Failed(ctx context.Context) {
+	if !a.lockedUntil.After(a.t.now()) {
+		return
+	}
+	accountID := a.accountID
+	trusted := a.bucket != ""
+	audit.RecordOrLog(ctx, a.t.audit, audit.Record{
+		AccountID: &accountID,
+		Factor:    audit.Factor(a.factor),
+		Event:     audit.EventFactorLocked,
+		Detail: map[string]any{
+			"failed_attempts": a.count,
+			"until":           a.lockedUntil,
+			"trusted_browser": trusted,
+		},
+	})
+}
+
+// NotChecked gives the charge back: the credential was never checked. The
+// lock the charge set stays, so a flood of unchecked attempts still waits.
+func (a *Attempt) NotChecked(ctx context.Context) {
+	_ = a.t.q.ReleaseAuthAttempt(ctx, db.ReleaseAuthAttemptParams{AccountID: a.accountID, Factor: a.factor, Bucket: a.bucket})
 }

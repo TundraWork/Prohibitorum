@@ -123,6 +123,9 @@ type Server struct {
 	// that pairing approval makes. Nil in production — falls back to
 	// s.queries.
 	sessionRowLookup sessionRowQueries
+	// trustedBrowserOverride lets tests inject a fake for the trusted-browser
+	// writes made at sign-in. Nil in production — falls back to s.queries.
+	trustedBrowserOverride trustedBrowserQueries
 	// listFedOverride lets tests inject a fake for
 	// handleListFederationProvidersHTTP without standing up *db.Queries. Nil
 	// in production — falls back to s.queries.
@@ -389,6 +392,7 @@ func NewServer(ctx context.Context) (*Server, error) {
 	installRequestGuardChain(router, config.PublicOrigins)
 	router.Use(requestBodyLimitMW)
 	router.Use(requestMetaMW(clientIPResolver.IP))
+	router.Use(browserKeyMW(config))
 	browserSessions := sessstore.NewManager(config, queries, sessionStore, clientIPResolver.IP)
 	router.Use(browserSessions.LoadSession())
 	router.Use(diagnosticCaptureMW(diagStore))
@@ -401,7 +405,7 @@ func NewServer(ctx context.Context) (*Server, error) {
 	registerSecurityScheme(api, sessstore.SessionCookieNameFor(config))
 
 	auditWriter := audit.NewWriter(queries)
-	throttle := authn.NewThrottle(queries, config.Auth.ThrottleSchedule, auditWriter)
+	throttle := authn.NewThrottle(queries, config.Auth.ThrottleSchedule, auditWriter).WithQuietPeriod(config.Auth.ThrottleQuietPeriod)
 	password.SetMaxConcurrent(config.PasswordHashMaxConcurrent)
 	passwordStore := password.NewStore(queries, config.PasswordHashParams, throttle, auditWriter)
 	totpTxRunner := &totp.PoolTxRunner{Pool: conn, Queries: queries}

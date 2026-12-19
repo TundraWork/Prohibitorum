@@ -163,11 +163,16 @@ func (s *Store) Hash(ctx context.Context, pw string) (string, error) {
 }
 
 func (s *Store) Verify(ctx context.Context, accountID int32, pw string) error {
-	if _, err := s.throttle.CheckLocked(ctx, accountID, "password"); err != nil {
+	// The attempt is charged before anything is read or hashed, so a locked
+	// account costs no work and concurrent guesses cannot all slip in before
+	// the first failure is counted (PHB-201).
+	attempt, err := s.throttle.Begin(ctx, accountID, "password")
+	if err != nil {
 		return err
 	}
 	row, err := s.q.GetPasswordCredential(ctx, accountID)
 	if err != nil {
+		attempt.NotChecked(ctx)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrPasswordNotSet
 		}
@@ -176,16 +181,18 @@ func (s *Store) Verify(ctx context.Context, accountID int32, pw string) error {
 
 	decoded, err := PHCDecode(row.Hash)
 	if err != nil {
+		attempt.NotChecked(ctx)
 		return fmt.Errorf("password.Verify: corrupt PHC: %w", err)
 	}
 	candidate, err := deriveKey(ctx, []byte(pw), decoded.Salt, decoded.Params, uint32(len(decoded.Tag)))
 	if err != nil {
 		// argon2id never ran (ErrBusy, or the request ended): the password was
 		// not checked, so it is not a failed attempt and is not counted.
+		attempt.NotChecked(ctx)
 		return err
 	}
 	if subtle.ConstantTimeCompare(candidate, decoded.Tag) != 1 {
-		_, _ = s.throttle.RegisterFailure(ctx, accountID, "password")
+		attempt.Failed(ctx)
 		audit.RecordOrLog(ctx, s.audit, audit.Record{
 			AccountID: &accountID,
 			Factor:    audit.FactorPassword,
@@ -194,7 +201,7 @@ func (s *Store) Verify(ctx context.Context, accountID int32, pw string) error {
 		return ErrPasswordIncorrect
 	}
 
-	_ = s.throttle.Reset(ctx, accountID, "password")
+	attempt.Succeeded(ctx)
 	audit.RecordOrLog(ctx, s.audit, audit.Record{
 		AccountID: &accountID,
 		Factor:    audit.FactorPassword,

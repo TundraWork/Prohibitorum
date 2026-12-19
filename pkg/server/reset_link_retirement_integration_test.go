@@ -145,7 +145,11 @@ func TestCompletedResetRetiresOtherLinksAndLockoutsPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
-		_, _ = s.throttle.RegisterFailure(ctx, targetID, "password")
+		a, err := s.throttle.Begin(ctx, targetID, "password")
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Failed(ctx)
 	}
 	if code := completePasswordTOTPReset(t, s, used); code != http.StatusOK {
 		t.Fatalf("reset: status %d", code)

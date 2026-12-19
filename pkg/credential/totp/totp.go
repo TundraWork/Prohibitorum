@@ -134,11 +134,16 @@ func NewStore(q TOTPQueries, tx TxRunner, deks map[int][]byte, cfg configx.TOTPC
 // returns (nil, nil). On failure (invalid code, replay, or missing row) it
 // returns the appropriate sentinel and bumps the throttle.
 func (s *Store) Verify(ctx context.Context, accountID int32, code string) ([]string, error) {
-	if _, err := s.throttle.CheckLocked(ctx, accountID, "totp"); err != nil {
+	// The attempt is charged before anything is read or compared, so
+	// concurrent guesses cannot all slip in before the first failure is
+	// counted (PHB-201).
+	attempt, err := s.throttle.Begin(ctx, accountID, "totp")
+	if err != nil {
 		return nil, err
 	}
 	row, err := s.q.GetTOTPCredential(ctx, accountID)
 	if err != nil {
+		attempt.NotChecked(ctx)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrTOTPNotSet
 		}
@@ -147,6 +152,7 @@ func (s *Store) Verify(ctx context.Context, accountID int32, code string) ([]str
 
 	dek, ok := s.deks[int(row.KeyVersion)]
 	if !ok {
+		attempt.NotChecked(ctx)
 		return nil, fmt.Errorf("totp.Verify: missing DEK version %d", row.KeyVersion)
 	}
 	secret, err := decryptSecret(dek, row.SecretEnc, row.SecretNonce, aadFor(accountID, row.KeyVersion))
@@ -162,6 +168,7 @@ func (s *Store) Verify(ctx context.Context, accountID int32, code string) ([]str
 			Event:     audit.EventFail,
 			Detail:    map[string]any{"reason": "decrypt_failed"},
 		})
+		attempt.NotChecked(ctx)
 		return nil, ErrTOTPCorrupt
 	}
 
@@ -176,7 +183,7 @@ func (s *Store) Verify(ctx context.Context, accountID int32, code string) ([]str
 		}
 	}
 	if matchedStep < 0 {
-		_, _ = s.throttle.RegisterFailure(ctx, accountID, "totp")
+		attempt.Failed(ctx)
 		audit.RecordOrLog(ctx, s.audit, audit.Record{AccountID: &accountID, Factor: audit.FactorTOTP, Event: audit.EventFail})
 		return nil, ErrTOTPInvalidCode
 	}
@@ -184,7 +191,7 @@ func (s *Store) Verify(ctx context.Context, accountID int32, code string) ([]str
 	// any step ≤ T. The DB-side UPDATE also enforces $2 > last_step, but
 	// we surface the replay error here before mutating audit state.
 	if matchedStep <= row.LastStep {
-		_, _ = s.throttle.RegisterFailure(ctx, accountID, "totp")
+		attempt.Failed(ctx)
 		audit.RecordOrLog(ctx, s.audit, audit.Record{
 			AccountID: &accountID,
 			Factor:    audit.FactorTOTP,
@@ -204,7 +211,7 @@ func (s *Store) Verify(ctx context.Context, accountID int32, code string) ([]str
 		LastStep:  matchedStep,
 	}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			_, _ = s.throttle.RegisterFailure(ctx, accountID, "totp")
+			attempt.Failed(ctx)
 			audit.RecordOrLog(ctx, s.audit, audit.Record{
 				AccountID: &accountID,
 				Factor:    audit.FactorTOTP,
@@ -215,7 +222,7 @@ func (s *Store) Verify(ctx context.Context, accountID int32, code string) ([]str
 		}
 		return nil, fmt.Errorf("totp.Verify: update last_step: %w", err)
 	}
-	_ = s.throttle.Reset(ctx, accountID, "totp")
+	attempt.Succeeded(ctx)
 	audit.RecordOrLog(ctx, s.audit, audit.Record{AccountID: &accountID, Factor: audit.FactorTOTP, Event: audit.EventUse})
 
 	if !row.ConfirmedAt.Valid {
@@ -269,37 +276,47 @@ func (s *Store) Verify(ctx context.Context, accountID int32, code string) ([]str
 }
 
 func (s *Store) VerifyRecoveryCode(ctx context.Context, accountID int32, code, sessionID, ip string) error {
-	row, err := s.MatchRecoveryCode(ctx, accountID, code)
+	row, attempt, err := s.MatchRecoveryCode(ctx, accountID, code)
 	if err != nil {
 		return err
 	}
 	if err := s.ConsumeRecoveryCodeForTx(ctx, s.q, row.ID, sessionID, ip); err != nil {
 		if errors.Is(err, ErrRecoveryCodeInvalid) {
-			s.RecordRecoveryCodeFailure(ctx, accountID)
+			s.RecordRecoveryCodeFailure(ctx, accountID, attempt)
+		} else {
+			attempt.NotChecked(ctx)
 		}
 		return err
 	}
-	s.RecordRecoveryCodeUse(ctx, accountID)
+	s.RecordRecoveryCodeUse(ctx, accountID, attempt)
 	return nil
 }
 
 // MatchRecoveryCode verifies a recovery code without consuming it. Callers
 // that need to combine consumption with other credential writes use the
 // returned row as input to ConsumeRecoveryCodeForTx inside their transaction.
-// Invalid input preserves the existing throttle and failure-audit semantics.
-func (s *Store) MatchRecoveryCode(ctx context.Context, accountID int32, code string) (db.RecoveryCode, error) {
-	if _, err := s.throttle.CheckLocked(ctx, accountID, "recovery_code"); err != nil {
-		return db.RecoveryCode{}, err
+//
+// The attempt was charged before the code was checked (PHB-201). On a match
+// the caller settles it: RecordRecoveryCodeUse once its transaction consumed
+// the code, RecordRecoveryCodeFailure when a concurrent use won, and
+// attempt.NotChecked when it gave up for any other reason. Invalid input
+// settles the attempt here and records the failure.
+func (s *Store) MatchRecoveryCode(ctx context.Context, accountID int32, code string) (db.RecoveryCode, *authn.Attempt, error) {
+	attempt, err := s.throttle.Begin(ctx, accountID, "recovery_code")
+	if err != nil {
+		return db.RecoveryCode{}, nil, err
 	}
 	normalized := normalizeRecoveryCode(code)
 	if len(normalized) != recoveryCodeLen {
-		s.RecordRecoveryCodeFailure(ctx, accountID)
-		return db.RecoveryCode{}, ErrRecoveryCodeInvalid
+		attempt.Failed(ctx)
+		s.recordRecoveryCodeFailureEvent(ctx, accountID)
+		return db.RecoveryCode{}, nil, ErrRecoveryCodeInvalid
 	}
 
 	rows, err := s.q.ListRecoveryCodesByAccount(ctx, accountID)
 	if err != nil {
-		return db.RecoveryCode{}, fmt.Errorf("totp.MatchRecoveryCode: list: %w", err)
+		attempt.NotChecked(ctx)
+		return db.RecoveryCode{}, nil, fmt.Errorf("totp.MatchRecoveryCode: list: %w", err)
 	}
 
 	phcs := make([]string, len(rows))
@@ -310,14 +327,16 @@ func (s *Store) MatchRecoveryCode(ctx context.Context, accountID int32, code str
 	if err != nil {
 		// argon2id never ran (password.ErrBusy, or the request ended): the code
 		// was not checked, so it is not a failed attempt and is not counted.
-		return db.RecoveryCode{}, err
+		attempt.NotChecked(ctx)
+		return db.RecoveryCode{}, nil, err
 	}
 	if match >= 0 {
-		return rows[match], nil
+		return rows[match], attempt, nil
 	}
 
-	s.RecordRecoveryCodeFailure(ctx, accountID)
-	return db.RecoveryCode{}, ErrRecoveryCodeInvalid
+	attempt.Failed(ctx)
+	s.recordRecoveryCodeFailureEvent(ctx, accountID)
+	return db.RecoveryCode{}, nil, ErrRecoveryCodeInvalid
 }
 
 // ConsumeRecoveryCodeForTx conditionally consumes a previously matched code
@@ -340,15 +359,20 @@ func (s *Store) ConsumeRecoveryCodeForTx(ctx context.Context, q TOTPQueries, id 
 
 // RecordRecoveryCodeUse runs after the transaction that consumed the code has
 // committed, keeping throttle and audit state aligned with persisted data.
-func (s *Store) RecordRecoveryCodeUse(ctx context.Context, accountID int32) {
-	_ = s.throttle.Reset(ctx, accountID, "recovery_code")
+func (s *Store) RecordRecoveryCodeUse(ctx context.Context, accountID int32, attempt *authn.Attempt) {
+	attempt.Succeeded(ctx)
 	audit.RecordOrLog(ctx, s.audit, audit.Record{AccountID: &accountID, Factor: audit.FactorRecoveryCode, Event: audit.EventUse})
 }
 
-// RecordRecoveryCodeFailure preserves the legacy invalid-code accounting for
-// malformed, unmatched, or concurrently consumed recovery codes.
-func (s *Store) RecordRecoveryCodeFailure(ctx context.Context, accountID int32) {
-	_, _ = s.throttle.RegisterFailure(ctx, accountID, "recovery_code")
+// RecordRecoveryCodeFailure records a matched code that the caller's
+// transaction could not consume (a concurrent use won): the attempt stays
+// charged as a failure.
+func (s *Store) RecordRecoveryCodeFailure(ctx context.Context, accountID int32, attempt *authn.Attempt) {
+	attempt.Failed(ctx)
+	s.recordRecoveryCodeFailureEvent(ctx, accountID)
+}
+
+func (s *Store) recordRecoveryCodeFailureEvent(ctx context.Context, accountID int32) {
 	audit.RecordOrLog(ctx, s.audit, audit.Record{AccountID: &accountID, Factor: audit.FactorRecoveryCode, Event: audit.EventFail})
 }
 

@@ -147,14 +147,19 @@ func (s *Server) beginEnrollmentTx(ctx context.Context) (enrollmentTx, error) {
 // settleCompletedReset runs inside the transaction of a completed reset. The
 // owner now holds new credentials, so every other reset link for the account
 // is retired (a leaked or superseded one can no longer take the account over,
-// PHB-206) and its sign-in lockouts are cleared (the reset is the owner's way
-// back in, PHB-245).
+// PHB-206), its sign-in lockouts are cleared (the reset is the owner's way
+// back in, PHB-245), and the browsers it had signed in on lose their own
+// failure counts: one of them may be whoever the reset locks out. The browser
+// completing the reset is trusted again when its session is issued.
 func settleCompletedReset(ctx context.Context, q db.Querier, accountID int32) error {
 	if err := q.ConsumeResetEnrollmentsForAccount(ctx, accountID); err != nil {
 		return fmt.Errorf("retire reset links: %w", err)
 	}
 	if err := q.DeleteAuthThrottleForAccount(ctx, accountID); err != nil {
 		return fmt.Errorf("clear sign-in lockouts: %w", err)
+	}
+	if err := q.DeleteTrustedBrowsersForAccount(ctx, accountID); err != nil {
+		return fmt.Errorf("forget trusted browsers: %w", err)
 	}
 	return nil
 }

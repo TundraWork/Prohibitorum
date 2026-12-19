@@ -111,6 +111,7 @@ type vrchatEnrollmentQueries struct {
 	nextCredentialID    int32
 	nextIdentityID      int64
 	throttleCleared     []int32
+	browsersForgotten   []int32
 	// insertHook fires after InsertAccount so the FK-aware audit fake can mark
 	// the new account visible to this transaction's writer.
 	insertHook        func(id int32)
@@ -329,6 +330,13 @@ func (q *vrchatEnrollmentQueries) DeleteAuthThrottleForAccount(_ context.Context
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.throttleCleared = append(q.throttleCleared, accountID)
+	return nil
+}
+
+func (q *vrchatEnrollmentQueries) DeleteTrustedBrowsersForAccount(_ context.Context, accountID int32) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.browsersForgotten = append(q.browsersForgotten, accountID)
 	return nil
 }
 
@@ -611,6 +619,7 @@ func (tx *memoryEnrollmentTx) Commit(context.Context) error {
 	tx.root.nextCredentialID = tx.q.nextCredentialID
 	tx.root.nextIdentityID = tx.q.nextIdentityID
 	tx.root.throttleCleared = tx.q.throttleCleared
+	tx.root.browsersForgotten = tx.q.browsersForgotten
 	tx.active = false
 	tx.root.mu.Unlock()
 	return nil
@@ -1344,6 +1353,9 @@ func TestAdminResetCompletionReplacesCredentialsAndRevokesSessions(t *testing.T)
 	}
 	if len(q.throttleCleared) != 1 || q.throttleCleared[0] != account.ID {
 		t.Fatalf("throttle cleared for %v, want [%d]", q.throttleCleared, account.ID)
+	}
+	if len(q.browsersForgotten) != 1 || q.browsersForgotten[0] != account.ID {
+		t.Fatalf("trusted browsers forgotten for %v, want [%d]", q.browsersForgotten, account.ID)
 	}
 }
 
