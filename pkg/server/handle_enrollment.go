@@ -144,6 +144,21 @@ func (s *Server) beginEnrollmentTx(ctx context.Context) (enrollmentTx, error) {
 	return &pgEnrollmentTx{Tx: tx, queries: s.queries.WithTx(tx)}, nil
 }
 
+// settleCompletedReset runs inside the transaction of a completed reset. The
+// owner now holds new credentials, so every other reset link for the account
+// is retired (a leaked or superseded one can no longer take the account over,
+// PHB-206) and its sign-in lockouts are cleared (the reset is the owner's way
+// back in, PHB-245).
+func settleCompletedReset(ctx context.Context, q db.Querier, accountID int32) error {
+	if err := q.ConsumeResetEnrollmentsForAccount(ctx, accountID); err != nil {
+		return fmt.Errorf("retire reset links: %w", err)
+	}
+	if err := q.DeleteAuthThrottleForAccount(ctx, accountID); err != nil {
+		return fmt.Errorf("clear sign-in lockouts: %w", err)
+	}
+	return nil
+}
+
 // ----- preview (typed) -----------------------------------------------------
 
 type previewIn struct {
@@ -670,6 +685,10 @@ func (s *Server) handleEnrollmentCompleteHTTP(w http.ResponseWriter, r *http.Req
 		// Reset: delete all existing credentials, then register the new one.
 		if err := qtx.DeleteAllCredentialsForAccount(r.Context(), a.ID); err != nil {
 			writeAuthErr(w, fmt.Errorf("enrollment/complete: delete creds: %w", err))
+			return
+		}
+		if err := settleCompletedReset(r.Context(), qtx, a.ID); err != nil {
+			writeAuthErr(w, fmt.Errorf("enrollment/complete: %w", err))
 			return
 		}
 		// Build the user adapter with no credentials (we just deleted them).

@@ -49,6 +49,11 @@ type Querier interface {
 	// pgx.ErrNoRows surfaces on any not-consumable branch.
 	ConsumeInviteEnrollment(ctx context.Context, token string) (Enrollment, error)
 	ConsumeRecoveryCode(ctx context.Context, arg ConsumeRecoveryCodeParams) (RecoveryCode, error)
+	// Retires every unused reset link of one account. Reissuing a link,
+	// completing a reset and disabling the account all call it, so a link that
+	// was superseded, already served its purpose, or belongs to an account an
+	// administrator stopped stays unusable (PHB-206).
+	ConsumeResetEnrollmentsForAccount(ctx context.Context, accountID int32) error
 	CountAccountEmails(ctx context.Context, accountID int32) (int64, error)
 	// How many accounts hold an identity from this provider, distinct because one
 	// account can link the same provider twice (two subjects).
@@ -96,6 +101,7 @@ type Querier interface {
 	DeleteAccountIdentity(ctx context.Context, arg DeleteAccountIdentityParams) (int64, error)
 	DeleteAllCredentialsForAccount(ctx context.Context, accountID int32) error
 	DeleteAllRecoveryCodesByAccount(ctx context.Context, accountID int32) error
+	DeleteAuthThrottleForAccount(ctx context.Context, accountID int32) error
 	DeleteAvatarSource(ctx context.Context, arg DeleteAvatarSourceParams) error
 	DeleteConsent(ctx context.Context, arg DeleteConsentParams) error
 	// Owner-scoped delete: zero rows affected means the id doesn't match an owned

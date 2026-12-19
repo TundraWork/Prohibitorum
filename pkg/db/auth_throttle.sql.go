@@ -63,6 +63,15 @@ func (q *Queries) BumpAuthThrottle(ctx context.Context, arg BumpAuthThrottlePara
 	return i, err
 }
 
+const deleteAuthThrottleForAccount = `-- name: DeleteAuthThrottleForAccount :exec
+DELETE FROM auth_throttle WHERE account_id = $1
+`
+
+func (q *Queries) DeleteAuthThrottleForAccount(ctx context.Context, accountID int32) error {
+	_, err := q.db.Exec(ctx, deleteAuthThrottleForAccount, accountID)
+	return err
+}
+
 const getAuthThrottle = `-- name: GetAuthThrottle :one
 SELECT account_id, factor, failed_attempts, window_start, locked_until FROM auth_throttle WHERE account_id = $1 AND factor = $2
 `

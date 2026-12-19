@@ -110,6 +110,7 @@ type vrchatEnrollmentQueries struct {
 	nextAccountID       int32
 	nextCredentialID    int32
 	nextIdentityID      int64
+	throttleCleared     []int32
 	// insertHook fires after InsertAccount so the FK-aware audit fake can mark
 	// the new account visible to this transaction's writer.
 	insertHook        func(id int32)
@@ -309,6 +310,25 @@ func (q *vrchatEnrollmentQueries) DeleteAllCredentialsForAccount(_ context.Conte
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	delete(q.credentials, accountID)
+	return nil
+}
+
+func (q *vrchatEnrollmentQueries) ConsumeResetEnrollmentsForAccount(_ context.Context, accountID int32) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for token, e := range q.enrollments {
+		if e.Intent == enrollment.IntentReset && e.TargetAccountID.Valid && e.TargetAccountID.Int32 == accountID && !e.ConsumedAt.Valid {
+			e.ConsumedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
+			q.enrollments[token] = e
+		}
+	}
+	return nil
+}
+
+func (q *vrchatEnrollmentQueries) DeleteAuthThrottleForAccount(_ context.Context, accountID int32) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.throttleCleared = append(q.throttleCleared, accountID)
 	return nil
 }
 
@@ -590,6 +610,7 @@ func (tx *memoryEnrollmentTx) Commit(context.Context) error {
 	tx.root.nextAccountID = tx.q.nextAccountID
 	tx.root.nextCredentialID = tx.q.nextCredentialID
 	tx.root.nextIdentityID = tx.q.nextIdentityID
+	tx.root.throttleCleared = tx.q.throttleCleared
 	tx.active = false
 	tx.root.mu.Unlock()
 	return nil
@@ -1278,6 +1299,10 @@ func TestAdminResetCompletionReplacesCredentialsAndRevokesSessions(t *testing.T)
 	e.TargetAccountID = pgtype.Int4{Int32: account.ID, Valid: true}
 	s, q := newAtomicVRChatEnrollmentServer(t, e, &account)
 	q.credentials[account.ID] = []db.WebauthnCredential{{ID: 8, AccountID: account.ID, CredentialID: []byte("old-credential")}}
+	// An earlier link for the same account that leaked or was superseded.
+	older := pendingEnrollment("admin-reset-older", enrollment.IntentReset)
+	older.TargetAccountID = e.TargetAccountID
+	q.enrollments[older.Token] = older
 	if _, _, err := s.sessionStore.Issue(context.Background(), account.ID, "127.0.0.1", "old-one", []string{"hwk"}, nil, false); err != nil {
 		t.Fatal(err)
 	}
@@ -1311,6 +1336,14 @@ func TestAdminResetCompletionReplacesCredentialsAndRevokesSessions(t *testing.T)
 	}
 	if active != 1 {
 		t.Fatalf("active sessions = %d, want exactly fresh session", active)
+	}
+	// The completed reset retires every other link for the account and clears
+	// its sign-in lockouts (PHB-206, PHB-245).
+	if !q.enrollments[older.Token].ConsumedAt.Valid {
+		t.Fatal("an earlier reset link is still usable after the reset completed")
+	}
+	if len(q.throttleCleared) != 1 || q.throttleCleared[0] != account.ID {
+		t.Fatalf("throttle cleared for %v, want [%d]", q.throttleCleared, account.ID)
 	}
 }
 

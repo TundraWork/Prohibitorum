@@ -37,3 +37,6 @@ RETURNING failed_attempts, locked_until;
 
 -- name: ResetAuthThrottle :exec
 DELETE FROM auth_throttle WHERE account_id = $1 AND factor = $2;
+
+-- name: DeleteAuthThrottleForAccount :exec
+DELETE FROM auth_throttle WHERE account_id = $1;

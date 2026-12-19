@@ -360,6 +360,8 @@ type accountUpdateQueries interface {
 	GetAccountByIDForUpdate(context.Context, int32) (db.Account, error)
 	CountActiveAdminsForUpdate(context.Context) (int64, error)
 	UpdateAccount(context.Context, db.UpdateAccountParams) (db.Account, error)
+	SetAccountDisabled(context.Context, db.SetAccountDisabledParams) (db.Account, error)
+	ConsumeResetEnrollmentsForAccount(context.Context, int32) error
 }
 
 type accountUpdateTx interface {
@@ -460,6 +462,11 @@ func (s *Server) handleUpdateAccount(ctx context.Context, in *updateAccountIn) (
 	if err != nil {
 		return nil, fmt.Errorf("handleUpdateAccount: update: %w", err)
 	}
+	if disabling {
+		if err := q.ConsumeResetEnrollmentsForAccount(ctx, updated.ID); err != nil {
+			return nil, fmt.Errorf("handleUpdateAccount: retire reset links: %w", err)
+		}
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("handleUpdateAccount: commit: %w", err)
@@ -539,7 +546,15 @@ func (s *Server) handleSetAccountDisabledHTTP(w http.ResponseWriter, r *http.Req
 
 	ctx := r.Context()
 
-	current, err := s.queries.GetAccountByID(ctx, body.ID)
+	tx, err := s.beginAccountUpdateTx(ctx)
+	if err != nil {
+		writeAuthErr(w, fmt.Errorf("handleSetAccountDisabled: begin tx: %w", err))
+		return
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := tx.Queries()
+
+	current, err := q.GetAccountByIDForUpdate(ctx, body.ID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeAuthErr(w, authn.ErrAccountNotFound())
@@ -555,7 +570,7 @@ func (s *Server) handleSetAccountDisabledHTTP(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	updated, err := s.queries.SetAccountDisabled(ctx, db.SetAccountDisabledParams{
+	updated, err := q.SetAccountDisabled(ctx, db.SetAccountDisabledParams{
 		ID:       body.ID,
 		Disabled: body.Disabled,
 	})
@@ -565,6 +580,19 @@ func (s *Server) handleSetAccountDisabledHTTP(w http.ResponseWriter, r *http.Req
 			return
 		}
 		writeAuthErr(w, fmt.Errorf("handleSetAccountDisabled: update: %w", err))
+		return
+	}
+	// A reset link issued before the account was stopped must not come back
+	// to life when it is re-enabled (PHB-206): disabling retires them all in
+	// the same transaction.
+	if body.Disabled {
+		if err := q.ConsumeResetEnrollmentsForAccount(ctx, updated.ID); err != nil {
+			writeAuthErr(w, fmt.Errorf("handleSetAccountDisabled: retire reset links: %w", err))
+			return
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		writeAuthErr(w, fmt.Errorf("handleSetAccountDisabled: commit: %w", err))
 		return
 	}
 
@@ -884,10 +912,25 @@ func (s *Server) handleReissueEnrollment(ctx context.Context, in *reissueEnrollm
 		return nil, fmt.Errorf("handleReissueEnrollment: load: %w", err)
 	}
 
+	// The new link replaces every earlier one (PHB-206): retiring them and
+	// issuing the new one commit together, so there is never a moment with
+	// two usable links nor one with none after a failed issue.
 	id := in.Body.ID
-	token, expiresAt, err := enrollment.IssueEnrollment(ctx, s.queries, enrollment.IntentReset, &id, 0, nil)
+	tx, err := s.dbPool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("handleReissueEnrollment: begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	qtx := s.queries.WithTx(tx)
+	if err := qtx.ConsumeResetEnrollmentsForAccount(ctx, id); err != nil {
+		return nil, fmt.Errorf("handleReissueEnrollment: retire earlier links: %w", err)
+	}
+	token, expiresAt, err := enrollment.IssueEnrollment(ctx, qtx, enrollment.IntentReset, &id, 0, nil)
 	if err != nil {
 		return nil, fmt.Errorf("handleReissueEnrollment: issue: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("handleReissueEnrollment: commit: %w", err)
 	}
 
 	sess := authn.SessionFromContext(ctx)

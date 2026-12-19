@@ -245,6 +245,10 @@ func (s *Server) handleEnrollmentPasswordTOTPVerifyHTTP(w http.ResponseWriter, r
 			writeAuthErr(w, fmt.Errorf("enrollment/password-totp/verify reset: delete creds: %w", derr))
 			return
 		}
+		if serr := settleCompletedReset(r.Context(), qtx, a.ID); serr != nil {
+			writeAuthErr(w, fmt.Errorf("enrollment/password-totp/verify reset: %w", serr))
+			return
+		}
 		acct = a
 
 	default:

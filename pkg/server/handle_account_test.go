@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -10,6 +11,8 @@ import (
 	"prohibitorum/pkg/configx"
 	"prohibitorum/pkg/credential/pat"
 	"prohibitorum/pkg/db"
+	"prohibitorum/pkg/kv"
+	sessstore "prohibitorum/pkg/session"
 	"prohibitorum/pkg/weberr"
 )
 
@@ -60,6 +63,18 @@ func (q *accountUpdateTestTx) UpdateAccount(_ context.Context, arg db.UpdateAcco
 	updated.Attributes = arg.Attributes
 	updated.Disabled = arg.Disabled
 	return updated, nil
+}
+
+func (q *accountUpdateTestTx) SetAccountDisabled(_ context.Context, arg db.SetAccountDisabledParams) (db.Account, error) {
+	q.order = append(q.order, "set_disabled")
+	updated := q.current
+	updated.Disabled = arg.Disabled
+	return updated, nil
+}
+
+func (q *accountUpdateTestTx) ConsumeResetEnrollmentsForAccount(context.Context, int32) error {
+	q.order = append(q.order, "retire_reset_links")
+	return nil
 }
 
 type accountUpdateTestRunner struct{ tx *accountUpdateTestTx }
@@ -228,4 +243,34 @@ func TestHandleUpdateAccountRoleChangeByAccessToken(t *testing.T) {
 			t.Fatalf("full token profile edit not stored: calls=%#v committed=%v", tx.updateCalls, tx.committed)
 		}
 	})
+}
+
+// TestHandleUpdateAccountDisablingRetiresResetLinks: disabling an account
+// through the profile update retires its reset links in the same transaction,
+// so re-enabling it does not bring a leaked link back (PHB-206); other edits
+// leave them alone.
+func TestHandleUpdateAccountDisablingRetiresResetLinks(t *testing.T) {
+	tx := &accountUpdateTestTx{current: db.Account{ID: 7, Role: "user"}}
+	s := newAccountUpdateTestServer(tx)
+	s.sessionStore = sessstore.NewSessionStore(kv.NewMemoryStore(), newFakeAuthQueries(), time.Hour, time.Hour)
+	in := updateAccountInput("user")
+	in.Body.Disabled = true
+	if _, err := s.handleUpdateAccount(accountUpdateContext(), in); err != nil {
+		t.Fatalf("handleUpdateAccount: %v", err)
+	}
+	want := []string{"begin", "lock", "update", "retire_reset_links", "commit"}
+	if fmt.Sprint(tx.order) != fmt.Sprint(want) {
+		t.Fatalf("order = %v, want %v", tx.order, want)
+	}
+
+	tx = &accountUpdateTestTx{current: db.Account{ID: 7, Role: "user"}}
+	s = newAccountUpdateTestServer(tx)
+	if _, err := s.handleUpdateAccount(accountUpdateContext(), updateAccountInput("user")); err != nil {
+		t.Fatalf("handleUpdateAccount: %v", err)
+	}
+	for _, step := range tx.order {
+		if step == "retire_reset_links" {
+			t.Fatalf("a profile edit retired reset links: %v", tx.order)
+		}
+	}
 }
