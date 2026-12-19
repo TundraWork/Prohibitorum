@@ -21,7 +21,7 @@ export const colorSchemes = [
     slug: "nord",
     kind: "ordinary",
     swatch: {
-      light: { surface: "#eceff4", accent: "#406593" },
+      light: { surface: "#f4f7fc", accent: "#406593" },
       dark: { surface: "#292e39", accent: "#88c0d0" },
     },
   },
@@ -37,7 +37,7 @@ export const colorSchemes = [
     slug: "matcha",
     kind: "ordinary",
     swatch: {
-      light: { surface: "#fdf6e3", accent: "#5c6f21" },
+      light: { surface: "#fffbef", accent: "#5c6f21" },
       dark: { surface: "#272e33", accent: "#a7c080" },
     },
   },
@@ -53,7 +53,7 @@ export const colorSchemes = [
     slug: "lavender",
     kind: "youthful",
     swatch: {
-      light: { surface: "#eff1f5", accent: "#8839ef" },
+      light: { surface: "#f8f6fe", accent: "#8839ef" },
       dark: { surface: "#1e1e2e", accent: "#cba6f7" },
     },
   },

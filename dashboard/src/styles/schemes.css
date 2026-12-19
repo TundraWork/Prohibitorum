@@ -33,12 +33,12 @@
 
 /* Nord, light. */
 :root[data-scheme="nord"]:not(.dark) {
-  --background: #eceff4;
+  --background: #f4f7fc;
   --foreground: #2e3440;
   --card: #ffffff;
   --muted: #e5e9f0;
   --muted-foreground: #4c566a;
-  --accent: #d6e5f3;
+  --accent: #cddbec;
   --primary: #406593;
   --primary-foreground: #ffffff;
   --border: #d8dee9;
@@ -163,12 +163,12 @@
 
 /* Matcha, light. */
 :root[data-scheme="matcha"]:not(.dark) {
-  --background: #fdf6e3;
+  --background: #fffbef;
   --foreground: #4f5b62;
-  --card: #fffbef;
-  --muted: #f4f0d9;
+  --card: #fffdf7;
+  --muted: #efebd4;
   --muted-foreground: #57685e;
-  --accent: #efebd4;
+  --accent: #e6e2c6;
   --primary: #5c6f21;
   --primary-foreground: #ffffff;
   --border: #e0dcc7;
@@ -292,12 +292,12 @@
 
 /* Lavender, light. */
 :root[data-scheme="lavender"]:not(.dark) {
-  --background: #eff1f5;
+  --background: #f8f6fe;
   --foreground: #4c4f69;
   --card: #ffffff;
   --muted: #e6e9ef;
   --muted-foreground: #5c5f77;
-  --accent: #ece5fb;
+  --accent: #ddd3f6;
   --primary: #8839ef;
   --primary-foreground: #ffffff;
   --border: #ccd0da;
