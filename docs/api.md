@@ -335,6 +335,15 @@ Policy records identify the actor, app kind/ID, group ID, action, and target acc
 | GET | `/api/prohibitorum/accounts/{id}/credentials` | 🔓 | List WebAuthn credentials for any account. Returns `id`, `credentialIdSuffix` (last 4 characters only), `nickname`, `lastUsedAt`, `cloneWarningAt`, `createdAt`. |
 | POST | `/api/prohibitorum/accounts/credentials/delete` | 🔓 | Body: `{"accountId": <int>, "credentialId": <int>}`. Admin force-revokes a passkey. |
 
+### Sign-in locks (admin)
+
+Repeated failed password, authenticator-code or recovery-code attempts lock that method for a while (`PROHIBITORUM_AUTH_THROTTLE_SCHEDULE`). Browsers the account never signed in on share one count; a browser it signed in on keeps its own, so others' failures do not lock the owner out of it.
+
+| Method | Path | Gate | Notes |
+|--------|------|------|-------|
+| GET | `/api/prohibitorum/accounts/{id}/sign-in-locks` | 🔓 | `{"items":[{factor, lockedUntil, failedAttempts, knownBrowser}]}`, latest lock first. `factor` is `password`, `totp` or `recovery_code`; `knownBrowser` is `true` for the count of one browser the account signed in on, `false` for the shared count. |
+| POST | `/api/prohibitorum/accounts/sign-in-locks/clear` | 🔓 + sudo | Body: `{"id": <int>}`. Drops every lock and failure count of the account. 204. Audit `update` with `action: clear_sign_in_locks`. |
+
 ---
 
 ## Application launchpad (self-service)
@@ -490,6 +499,15 @@ legacy = account_id "." token  ; the single-account value of earlier releases, r
 ```
 
 Sorting the entries of both cookies by `seq` gives the browser's fixed account order; the first account in it is the **default account**. Signing an account in again (a new sign-in, a re-authentication, a reset) replaces its entry but keeps its `seq`, so neither the order nor the default account moves; a different "keep me signed in" choice moves the entry to the other cookie. A new account goes to the end. The limit counts the entries of both cookies together. An entry that does not parse is dropped and the others are kept. An entry whose session expired or was revoked, or whose account was deleted or disabled, is dropped on the next request that reads it, and the cookies are rewritten; a disabled account that the request selected still answers `account_disabled`. A legacy value is read as one entry and rewritten in the new format the next time the cookies are written, so upgrading signs nobody out. A cookie left with no entries is cleared.
+
+Two more cookies come with sign-in:
+
+| Cookie (`__Host-` prefix and `Secure` in HTTPS deployments) | Holds | Lifetime |
+|---|---|---|
+| `prohibitorum_browser` | a random value naming this browser to the sign-in throttle; the server keeps its SHA-256 for each account that signed in here | `Max-Age` 400 days, refreshed at each sign-in |
+| `prohibitorum_pairing` | the secret of a device pairing this browser started; `/auth/devices/pair/status` and `/complete` find the pairing by it | the pairing's 5 minutes; cleared when the pairing is redeemed |
+
+`prohibitorum_browser` is `SameSite=Lax`, `prohibitorum_pairing` `SameSite=Strict`; both `HttpOnly`, `Path=/`, no `Domain`. Neither signs anything in on its own.
 
 ### Choosing the account a request acts as
 
@@ -719,10 +737,13 @@ caller's session and role. Without a grant these return
   recovery codes (`/me/recovery-codes/regenerate`); linking or unlinking a
   federated identity; creating or revoking a PAT (`/me/tokens`,
   `/me/tokens/revoke`).
-- Approving a new device (`/me/devices/pair/approve`).
+- Approving a new device (`/me/devices/pair/approve`). The new device's
+  session claims the approving session's `amr` and upstream identity
+  provider, not a hardware key it never used.
 - Deleting an OIDC, forward-auth or SAML application; rotating an OIDC client
   secret; deleting an identity provider.
 - Generating, activating or retiring a signing key.
+- Lifting an account's sign-in locks (`/accounts/sign-in-locks/clear`).
 - Deleting an account, reissuing its registration link, and changing its role:
   `PUT /accounts/{id}` asks for sudo only when `role` differs from the
   account's current role, so a profile edit with the same role needs none.

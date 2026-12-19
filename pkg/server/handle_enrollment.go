@@ -144,6 +144,43 @@ func (s *Server) beginEnrollmentTx(ctx context.Context) (enrollmentTx, error) {
 	return &pgEnrollmentTx{Tx: tx, queries: s.queries.WithTx(tx)}, nil
 }
 
+// lockResetTarget locks the account a reset link is for before the link is
+// consumed. Every path that touches an account's reset links (reissue,
+// disable, completion) takes the account row first and the enrollment rows
+// after, so two links completed together, or a completion racing a disable,
+// queue instead of deadlocking: the second completion then finds its link
+// retired by the first. A missing account is left to the reset branch, which
+// reports it.
+func lockResetTarget(ctx context.Context, q db.Querier, e *db.Enrollment) error {
+	if e.Intent != enrollment.IntentReset || !e.TargetAccountID.Valid {
+		return nil
+	}
+	if _, err := q.GetAccountByIDForUpdate(ctx, e.TargetAccountID.Int32); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return nil
+}
+
+// settleCompletedReset runs inside the transaction of a completed reset. The
+// owner now holds new credentials, so every other reset link for the account
+// is retired (a leaked or superseded one can no longer take the account over,
+// PHB-206), its sign-in lockouts are cleared (the reset is the owner's way
+// back in, PHB-245), and the browsers it had signed in on lose their own
+// failure counts: one of them may be whoever the reset locks out. The browser
+// completing the reset is trusted again when its session is issued.
+func settleCompletedReset(ctx context.Context, q db.Querier, accountID int32) error {
+	if err := q.ConsumeResetEnrollmentsForAccount(ctx, accountID); err != nil {
+		return fmt.Errorf("retire reset links: %w", err)
+	}
+	if err := q.DeleteAuthThrottleForAccount(ctx, accountID); err != nil {
+		return fmt.Errorf("clear sign-in lockouts: %w", err)
+	}
+	if err := q.DeleteTrustedBrowsersForAccount(ctx, accountID); err != nil {
+		return fmt.Errorf("forget trusted browsers: %w", err)
+	}
+	return nil
+}
+
 // ----- preview (typed) -----------------------------------------------------
 
 type previewIn struct {
@@ -499,6 +536,10 @@ func (s *Server) handleEnrollmentCompleteHTTP(w http.ResponseWriter, r *http.Req
 
 	qtx := tx.Queries()
 
+	if err := lockResetTarget(r.Context(), qtx, preflight); err != nil {
+		writeAuthErr(w, fmt.Errorf("enrollment/complete: lock account: %w", err))
+		return
+	}
 	// Atomic consume: acquires a row-level lock via the conditional UPDATE,
 	// serializing concurrent /complete requests on the same token. One wins
 	// (gets the row), all others get pgx.ErrNoRows → enrollment_consumed.
@@ -670,6 +711,10 @@ func (s *Server) handleEnrollmentCompleteHTTP(w http.ResponseWriter, r *http.Req
 		// Reset: delete all existing credentials, then register the new one.
 		if err := qtx.DeleteAllCredentialsForAccount(r.Context(), a.ID); err != nil {
 			writeAuthErr(w, fmt.Errorf("enrollment/complete: delete creds: %w", err))
+			return
+		}
+		if err := settleCompletedReset(r.Context(), qtx, a.ID); err != nil {
+			writeAuthErr(w, fmt.Errorf("enrollment/complete: %w", err))
 			return
 		}
 		// Build the user adapter with no credentials (we just deleted them).

@@ -148,10 +148,11 @@ func smokeOIDCDiagnostics(admin *client, base string, op *mockop.Server) error {
 	if meBefore.ID != meAfter.ID {
 		return fmt.Errorf("diagnostic changed admin session")
 	}
-	// Only the separate test binding cookie can be added; existing session
-	// cookies remain byte-identical.
+	// Only the separate test binding cookie (host-only in this HTTPS
+	// deployment) can be added; existing session cookies remain
+	// byte-identical.
 	for _, cookie := range admin.jar.Cookies(baseURL) {
-		if cookie.Name != "prohibitorum_oidc_test" && !strings.Contains(cookiesBefore, cookie.String()) {
+		if cookie.Name != "__Host-prohibitorum_oidc_test" && !strings.Contains(cookiesBefore, cookie.String()) {
 			return fmt.Errorf("diagnostic changed session cookie")
 		}
 	}

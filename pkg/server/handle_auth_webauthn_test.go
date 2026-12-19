@@ -264,7 +264,7 @@ func TestLoginBegin_MediationSelectsCookieAndLifetime(t *testing.T) {
 		if len(cookies) != 1 || cookies[0].Name != tc.cookieName {
 			t.Fatalf("%q: cookies = %v, want one %s", tc.query, cookies, tc.cookieName)
 		}
-		if cookies[0].MaxAge != 300 || cookies[0].Path != "/api/prohibitorum/auth" || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode {
+		if cookies[0].MaxAge != 300 || cookies[0].Path != "/" || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode {
 			t.Errorf("%q: cookie attributes = %+v", tc.query, cookies[0])
 		}
 

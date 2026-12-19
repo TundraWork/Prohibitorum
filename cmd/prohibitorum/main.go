@@ -116,7 +116,7 @@ admin or --reset --username NAME to recover a specific existing admin.`,
 					log.Fatalf("user %q has role %q; --reset only handles admin accounts", a.Username, a.Role)
 				}
 				id := a.ID
-				token, exp, err = enrollment.IssueEnrollment(ctx, q, enrollment.IntentReset, &id, enrollment.DefaultEnrollmentTTL, nil)
+				token, exp, err = enrollment.IssueReplacingReset(ctx, conn, q, id, enrollment.DefaultEnrollmentTTL)
 				if err != nil {
 					log.Fatalf("issue enrollment: %v", err)
 				}

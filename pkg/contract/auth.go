@@ -101,6 +101,22 @@ type SessionListItem struct {
 	UserAgent  string    `json:"userAgent,omitempty"`
 }
 
+// SignInLock is one sign-in method of an account locked after repeated
+// failed attempts. KnownBrowser is true when the lock applies to one browser
+// the account signed in on before, false for the count shared by every other
+// browser.
+type SignInLock struct {
+	Factor         string    `json:"factor" enum:"password,totp,recovery_code"`
+	LockedUntil    time.Time `json:"lockedUntil"`
+	FailedAttempts int32     `json:"failedAttempts"`
+	KnownBrowser   bool      `json:"knownBrowser"`
+}
+
+// SignInLocksResponse lists an account's active sign-in locks, latest first.
+type SignInLocksResponse struct {
+	Items []SignInLock `json:"items"`
+}
+
 // CredentialView is shown on /me and on admin views of a specific account.
 // CredentialIDSuffix is the last 4 chars of base64url(credential_id), for forensic
 // display only; the full credential ID is never returned in API responses.
@@ -592,6 +608,20 @@ var OperationRevokeAccountSessions = huma.Operation{
 	Method:      http.MethodPost,
 	Path:        "/accounts/revoke-sessions",
 	Summary:     "Kick all active sessions for an account.",
+}
+
+var OperationListAccountSignInLocks = huma.Operation{
+	OperationID: "listAccountSignInLocks",
+	Method:      http.MethodGet,
+	Path:        "/accounts/{id}/sign-in-locks",
+	Summary:     "List the account's sign-in methods locked after repeated failed attempts (admin only).",
+}
+
+var OperationClearAccountSignInLocks = huma.Operation{
+	OperationID: "clearAccountSignInLocks",
+	Method:      http.MethodPost,
+	Path:        "/accounts/sign-in-locks/clear",
+	Summary:     "Unlock every sign-in method of an account and reset its failed-attempt counts.",
 }
 
 var OperationReissueEnrollment = huma.Operation{

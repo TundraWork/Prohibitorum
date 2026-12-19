@@ -37,7 +37,7 @@ func newTestStore(t *testing.T) (*PairingStore, kv.Store) {
 // mustNewPairing creates a pending pairing and aborts on error.
 func mustNewPairing(t *testing.T, s *PairingStore) *Pairing {
 	t.Helper()
-	p, err := s.New(context.Background(), "ua/test", "127.0.0.1")
+	p, _, err := s.New(context.Background(), "ua/test", "127.0.0.1")
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestApprove_ConcurrentDifferentAccountsExactlyOneWinner(t *testing.T) {
 			t.Errorf("LookupByCode acct %d: %v", acct, err)
 			return
 		}
-		if err := s.Approve(ctx, loaded, acct); err != nil {
+		if err := s.Approve(ctx, loaded, Approval{AccountID: acct}); err != nil {
 			if authErrCode(err) == "pairing_state" {
 				atomic.AddInt64(&fails, 1)
 				return
@@ -121,7 +121,7 @@ func TestApprove_SameAccountIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LookupByCode: %v", err)
 	}
-	if err := s.Approve(ctx, loaded, acct); err != nil {
+	if err := s.Approve(ctx, loaded, Approval{AccountID: acct}); err != nil {
 		t.Fatalf("first Approve: %v", err)
 	}
 
@@ -130,7 +130,7 @@ func TestApprove_SameAccountIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetByID: %v", err)
 	}
-	if err := s.Approve(ctx, approved, acct); err != nil {
+	if err := s.Approve(ctx, approved, Approval{AccountID: acct}); err != nil {
 		t.Fatalf("idempotent re-Approve: %v", err)
 	}
 	again, err := s.GetByID(ctx, p.ID)
@@ -143,7 +143,7 @@ func TestApprove_SameAccountIdempotent(t *testing.T) {
 
 	// A different account must still be rejected even after the winner's
 	// idempotent re-approval.
-	if err := s.Approve(ctx, approved, 999); authErrCode(err) != "pairing_state" {
+	if err := s.Approve(ctx, approved, Approval{AccountID: 999}); authErrCode(err) != "pairing_state" {
 		t.Fatalf("rival Approve after idempotent: err=%v, want ErrPairingState", err)
 	}
 }
@@ -169,7 +169,7 @@ func TestConsume_ConcurrentExactlyOneWinner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LookupByCode: %v", err)
 	}
-	if err := s.Approve(ctx, loaded, acct); err != nil {
+	if err := s.Approve(ctx, loaded, Approval{AccountID: acct}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
@@ -262,7 +262,7 @@ func TestConsume_PendingPreservesPairing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LookupByCode after pending Consume: %v", err)
 	}
-	if err := s.Approve(ctx, loaded, 99); err != nil {
+	if err := s.Approve(ctx, loaded, Approval{AccountID: 99}); err != nil {
 		t.Fatalf("Approve after pending Consume: %v (ceremony must still work)", err)
 	}
 }
@@ -311,7 +311,7 @@ func TestApprove_PreservesTTL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LookupByCode: %v", err)
 	}
-	if err := s.Approve(ctx, loaded, acct); err != nil {
+	if err := s.Approve(ctx, loaded, Approval{AccountID: acct}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 	ttl, err := mem.TTL(ctx, "pairing:id:"+p.ID)
@@ -335,7 +335,7 @@ func TestCancel_AfterApprovePreventsConsume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LookupByCode: %v", err)
 	}
-	if err := s.Approve(ctx, loaded, acct); err != nil {
+	if err := s.Approve(ctx, loaded, Approval{AccountID: acct}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 	if err := s.Cancel(ctx, loaded); err != nil {
@@ -350,7 +350,7 @@ func TestCancel_AfterApprovePreventsConsume(t *testing.T) {
 // initiator's User-Agent, so the record's size does not follow the header's.
 func TestNew_BoundsInitiatorUA(t *testing.T) {
 	s, mem := newTestStore(t)
-	p, err := s.New(context.Background(), strings.Repeat("<", 1<<20), "127.0.0.1")
+	p, _, err := s.New(context.Background(), strings.Repeat("<", 1<<20), "127.0.0.1")
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -363,5 +363,52 @@ func TestNew_BoundsInitiatorUA(t *testing.T) {
 	}
 	if len(raw) > 8<<10 {
 		t.Fatalf("stored record is %d bytes", len(raw))
+	}
+}
+
+// TestNew_KeepsOnlyTheSecretDigest: the record, its KV keys and its Ref are
+// derived from the digest of the browser secret, so nothing the server
+// stores or logs redeems the pairing (PHB-203, PHB-240).
+func TestNew_KeepsOnlyTheSecretDigest(t *testing.T) {
+	s, mem := newTestStore(t)
+	ctx := context.Background()
+	p, secret, err := s.New(ctx, "ua/test", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if len(secret) < 43 {
+		t.Fatalf("secret %q is shorter than 32 bytes of base64url", secret)
+	}
+	if p.ID != IDForSecret(secret) || p.ID == secret {
+		t.Fatalf("ID = %q, want the digest of the secret", p.ID)
+	}
+	if strings.Contains(p.ID, secret) || !strings.HasPrefix(p.ID, p.Ref()) || len(p.Ref()) != refLen {
+		t.Fatalf("Ref = %q for ID %q", p.Ref(), p.ID)
+	}
+	if _, err := mem.Get(ctx, pairingIDKey(secret)); !errors.Is(err, kv.ErrKeyNotFound) {
+		t.Fatalf("record stored under the raw secret: %v", err)
+	}
+	if id, err := mem.Get(ctx, pairingCodeKey(p.Code)); err != nil || id != p.ID {
+		t.Fatalf("code index = %q, %v", id, err)
+	}
+}
+
+// TestApprove_RecordsApproverAuthentication: the approval carries the
+// approving session's amr and upstream IdP into the record (PHB-224).
+func TestApprove_RecordsApproverAuthentication(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := context.Background()
+	p := mustNewPairing(t, s)
+	idp := int64(7)
+	if err := s.Approve(ctx, p, Approval{AccountID: 5, AMR: []string{"federated"}, UpstreamIDPID: &idp}); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	got, err := s.GetByID(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if got.ApprovedFor != 5 || len(got.ApprovedAMR) != 1 || got.ApprovedAMR[0] != "federated" ||
+		got.ApprovedUpstreamIDPID == nil || *got.ApprovedUpstreamIDPID != 7 {
+		t.Fatalf("approved record = %+v", got)
 	}
 }

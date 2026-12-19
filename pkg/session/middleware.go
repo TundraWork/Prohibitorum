@@ -1,9 +1,14 @@
 package session
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"prohibitorum/pkg/authn"
 	"prohibitorum/pkg/configx"
@@ -23,7 +28,27 @@ const (
 	// FedStateCookieName carries the upstream-federation anti-forgery token
 	// (audit follow-up N4). See FedStateCookie for the SameSite rationale.
 	FedStateCookieName = "prohibitorum_fed_state"
+	// PairingCookieName carries the browser secret of a device pairing the
+	// browser started (see PairingCookie).
+	PairingCookieName = "prohibitorum_pairing"
+	// BrowserCookieName carries a random value that identifies this browser
+	// to the sign-in throttle (see BrowserCookie).
+	BrowserCookieName = "prohibitorum_browser"
 )
+
+// CookieNameFor returns the deployment-appropriate name for one of the base
+// cookie names above: __Host-<base> in a secure deployment, base otherwise.
+// Every cookie that binds authentication state to the browser goes through
+// it, so a host that can write cookies for a sibling subdomain, or a network
+// attacker on plain HTTP, cannot plant one the server would read. Cookies
+// named this way are set with Secure, Path=/ and no Domain, as the prefix
+// requires; set and read paths both call it so the names always match.
+func CookieNameFor(cfg *configx.Config, base string) string {
+	if secureCookies(cfg) {
+		return "__Host-" + base
+	}
+	return base
+}
 
 // secureCookies reports whether session cookies should be hardened for a
 // secure (HTTPS) deployment. Derived from the canonical public origin's scheme
@@ -35,23 +60,11 @@ func secureCookies(cfg *configx.Config) bool {
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.PublicOrigins[0])), "https://")
 }
 
-// sessionCookieName returns the deployment-appropriate session cookie name:
-// the browser-hardened __Host- prefix in secure deployments, the plain base
-// name otherwise. The __Host- prefix REQUIRES Secure + Path=/ + no Domain
-// (all satisfied below) and gives browser-enforced session-fixation /
-// subdomain-injection defense.
-func sessionCookieName(secure bool) string {
-	if secure {
-		return "__Host-" + SessionCookieName
-	}
-	return SessionCookieName
-}
-
 // SessionCookieNameFor resolves the session cookie name for cfg. Exported so
 // out-of-package readers (the logout handler, the OpenAPI security scheme) name
 // the cookie identically to this package's set/clear/read paths.
 func SessionCookieNameFor(cfg *configx.Config) string {
-	return sessionCookieName(secureCookies(cfg))
+	return CookieNameFor(cfg, SessionCookieName)
 }
 
 // LoadSession returns a chi middleware that reads the browser's signed-in
@@ -183,13 +196,13 @@ func ClearedSessionCookies(cfg *configx.Config) []*http.Cookie {
 const HandoffCookieName = "prohibitorum_handoff"
 
 // HandoffCookie is HttpOnly so the page that asked for the hop never learns
-// the key, and sent only to the handoff address that spends it. Max-Age 60
-// mirrors the KV TTL.
-func HandoffCookie(cfg *configx.Config, path, value string) *http.Cookie {
+// the key. Path is / as the __Host- name requires (CookieNameFor); Max-Age 60
+// mirrors the KV TTL and the handoff address clears it when it spends it.
+func HandoffCookie(cfg *configx.Config, value string) *http.Cookie {
 	return &http.Cookie{
-		Name:     HandoffCookieName,
+		Name:     CookieNameFor(cfg, HandoffCookieName),
 		Value:    value,
-		Path:     path,
+		Path:     "/",
 		HttpOnly: true,
 		Secure:   secureCookies(cfg),
 		SameSite: http.SameSiteStrictMode,
@@ -198,8 +211,8 @@ func HandoffCookie(cfg *configx.Config, path, value string) *http.Cookie {
 }
 
 // ClearedHandoffCookie expires the handoff cookie.
-func ClearedHandoffCookie(cfg *configx.Config, path string) *http.Cookie {
-	c := HandoffCookie(cfg, path, "")
+func ClearedHandoffCookie(cfg *configx.Config) *http.Cookie {
+	c := HandoffCookie(cfg, "")
 	c.MaxAge = -1
 	return c
 }
@@ -208,15 +221,15 @@ func ClearedHandoffCookie(cfg *configx.Config, path string) *http.Cookie {
 // /auth/login/complete. name is CeremonyCookieName for a button-started (modal)
 // ceremony and ConditionalCeremonyCookieName for an autofill (conditional) one;
 // each mediation keeps its own cookie so neither begin overwrites the other's
-// pending ceremony. Path is scoped to /api/prohibitorum/auth so the cookie
-// isn't sent on unrelated API requests. SameSite=Strict because the
+// pending ceremony. name is a base name: the cookie is named by CookieNameFor,
+// so Path is / as the __Host- prefix requires. SameSite=Strict because the
 // ceremony is always same-origin and we want maximum tightness during the
 // ~5 minute window. Max-Age 300 mirrors the KV TTL.
 func CeremonyCookie(cfg *configx.Config, _ *http.Request, name, value string) *http.Cookie {
 	return &http.Cookie{
-		Name:     name,
+		Name:     CookieNameFor(cfg, name),
 		Value:    value,
-		Path:     "/api/prohibitorum/auth",
+		Path:     "/",
 		HttpOnly: true,
 		// Secure derives from the deployment-stable public-origin scheme
 		// (secureCookies), matching FreshSessionCookie/FedStateCookie — NOT a
@@ -249,19 +262,21 @@ func ClearedCeremonyCookie(cfg *configx.Config, r *http.Request, name string) *h
 // would break the legitimate callback. Lax IS sent on top-level GET navigations
 // (exactly like the session cookie, which is Lax for the same reason). The
 // local WebAuthn CeremonyCookie can afford Strict only because that ceremony is
-// fully same-origin. Path is scoped to /api/prohibitorum so the cookie reaches
-// the federation, invite, and link callbacks but not unrelated origins. Secure
-// is deployment-derived (secureCookies) so it is stable across the set/read
-// requests. MaxAge tracks the federation state TTL.
+// fully same-origin. The name comes from CookieNameFor and Path is /, so in a
+// secure deployment the browser accepts the cookie only from this host
+// (__Host-): a sibling subdomain cannot plant a state of its own and sign the
+// browser in as another account (PHB-219). Secure is deployment-derived
+// (secureCookies) so it is stable across the set/read requests. MaxAge tracks
+// the federation state TTL.
 func FedStateCookie(cfg *configx.Config, _ *http.Request, value string) *http.Cookie {
 	maxAge := int(cfg.Federation.StateTTL.Seconds())
 	if maxAge <= 0 {
 		maxAge = 600
 	}
 	return &http.Cookie{
-		Name:     FedStateCookieName,
+		Name:     CookieNameFor(cfg, FedStateCookieName),
 		Value:    value,
-		Path:     "/api/prohibitorum",
+		Path:     "/",
 		HttpOnly: true,
 		Secure:   secureCookies(cfg),
 		SameSite: http.SameSiteLaxMode,
@@ -275,4 +290,76 @@ func ClearedFedStateCookie(cfg *configx.Config, r *http.Request) *http.Cookie {
 	c := FedStateCookie(cfg, r, "")
 	c.MaxAge = -1
 	return c
+}
+
+// PairingCookie holds the browser secret of a device pairing this browser
+// started. Only the initiating browser has it: the pairing's status and its
+// redemption both require it, so neither the pairing code nor anything the
+// server logs or stores can redeem the approval (PHB-203, PHB-240). Strict
+// because every pairing request is same-origin; Max-Age follows the pairing.
+func PairingCookie(cfg *configx.Config, value string, maxAge time.Duration) *http.Cookie {
+	return &http.Cookie{
+		Name:     CookieNameFor(cfg, PairingCookieName),
+		Value:    value,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   secureCookies(cfg),
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   int(maxAge.Seconds()),
+	}
+}
+
+// ClearedPairingCookie expires the pairing cookie.
+func ClearedPairingCookie(cfg *configx.Config) *http.Cookie {
+	c := PairingCookie(cfg, "", 0)
+	c.MaxAge = -1
+	return c
+}
+
+// BrowserCookie identifies the browser to the sign-in throttle. It is set when
+// an account signs in, and the server remembers (by BrowserKey) which accounts
+// signed in on it: those accounts' failed attempts from this browser are
+// counted apart from everyone else's, so failures elsewhere cannot lock the
+// owner out here (PHB-245). It authenticates nothing. Lax so it also arrives
+// on the federation callback's top-level navigation.
+func BrowserCookie(cfg *configx.Config, value string) *http.Cookie {
+	return &http.Cookie{
+		Name:     CookieNameFor(cfg, BrowserCookieName),
+		Value:    value,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   secureCookies(cfg),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(authn.TrustedBrowserMaxAge.Seconds()),
+	}
+}
+
+// NewBrowserCookieValue returns a fresh browser cookie value: 32 random
+// bytes, base64url.
+func NewBrowserCookieValue() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// BrowserKey is the stored form of a browser cookie value: hex SHA-256. An
+// empty or implausible value has no key.
+func BrowserKey(value string) string {
+	if len(value) < 32 || len(value) > 128 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+// BrowserKeyFromRequest returns the BrowserKey of the request's browser
+// cookie, or "".
+func BrowserKeyFromRequest(cfg *configx.Config, r *http.Request) string {
+	c, err := r.Cookie(CookieNameFor(cfg, BrowserCookieName))
+	if err != nil {
+		return ""
+	}
+	return BrowserKey(c.Value)
 }

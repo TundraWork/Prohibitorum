@@ -11,69 +11,36 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const bumpAuthThrottle = `-- name: BumpAuthThrottle :one
-INSERT INTO auth_throttle (account_id, factor, failed_attempts, window_start, locked_until)
-VALUES (
-    $1, $2, 1, now(),
-    CASE
-        WHEN array_length($3::bigint[], 1) IS NULL THEN NULL
-        WHEN ($3::bigint[])[1] > 0 THEN now() + (($3::bigint[])[1] || ' microseconds')::interval
-        ELSE NULL
-    END
-)
-ON CONFLICT (account_id, factor) DO UPDATE
-SET failed_attempts = auth_throttle.failed_attempts + 1,
-    locked_until = (
-        SELECT CASE WHEN micros > 0 THEN now() + (micros || ' microseconds')::interval ELSE NULL END
-        FROM (
-            SELECT ($3::bigint[])[LEAST(auth_throttle.failed_attempts + 1, array_length($3::bigint[], 1))] AS micros
-        ) sub
-    )
-RETURNING failed_attempts, locked_until
+const deleteAuthThrottleForAccount = `-- name: DeleteAuthThrottleForAccount :exec
+DELETE FROM auth_throttle WHERE account_id = $1
 `
 
-type BumpAuthThrottleParams struct {
-	AccountID      int32   `json:"accountId"`
-	Factor         string  `json:"factor"`
-	ScheduleMicros []int64 `json:"scheduleMicros"`
+func (q *Queries) DeleteAuthThrottleForAccount(ctx context.Context, accountID int32) error {
+	_, err := q.db.Exec(ctx, deleteAuthThrottleForAccount, accountID)
+	return err
 }
 
-type BumpAuthThrottleRow struct {
-	FailedAttempts int32              `json:"failedAttempts"`
-	LockedUntil    pgtype.Timestamptz `json:"lockedUntil"`
-}
+const deleteTrustedBrowsersForAccount = `-- name: DeleteTrustedBrowsersForAccount :exec
+DELETE FROM trusted_browser WHERE account_id = $1
+`
 
-// Atomic increment + lockout-from-just-incremented-count. The previous
-// read-then-UPSERT path lost increments under K-way concurrency (K callers
-// all read the same prior count, then last-write-wins clobbered to count+1)
-// and worse, picked the lockout duration off the racing snapshot rather than
-// the post-increment value. This single round-trip carries the full
-// exponential-backoff schedule as a bigint[] of microsecond durations; the
-// CASE clauses index into it using auth_throttle.failed_attempts + 1, which
-// Postgres evaluates against the just-incremented row.
-//
-// $3 layout: schedule[i] is the lockout duration (in microseconds) applied
-// on the i-th failure (1-indexed). 0 means "no lockout yet — still in the
-// free-attempt prefix". Indexing past the array clamps to the last entry,
-// matching the Go-side schedule-walk semantics.
-func (q *Queries) BumpAuthThrottle(ctx context.Context, arg BumpAuthThrottleParams) (BumpAuthThrottleRow, error) {
-	row := q.db.QueryRow(ctx, bumpAuthThrottle, arg.AccountID, arg.Factor, arg.ScheduleMicros)
-	var i BumpAuthThrottleRow
-	err := row.Scan(&i.FailedAttempts, &i.LockedUntil)
-	return i, err
+func (q *Queries) DeleteTrustedBrowsersForAccount(ctx context.Context, accountID int32) error {
+	_, err := q.db.Exec(ctx, deleteTrustedBrowsersForAccount, accountID)
+	return err
 }
 
 const getAuthThrottle = `-- name: GetAuthThrottle :one
-SELECT account_id, factor, failed_attempts, window_start, locked_until FROM auth_throttle WHERE account_id = $1 AND factor = $2
+SELECT account_id, factor, failed_attempts, window_start, locked_until, bucket, last_attempt_at FROM auth_throttle WHERE account_id = $1 AND factor = $2 AND bucket = $3
 `
 
 type GetAuthThrottleParams struct {
 	AccountID int32  `json:"accountId"`
 	Factor    string `json:"factor"`
+	Bucket    string `json:"bucket"`
 }
 
 func (q *Queries) GetAuthThrottle(ctx context.Context, arg GetAuthThrottleParams) (AuthThrottle, error) {
-	row := q.db.QueryRow(ctx, getAuthThrottle, arg.AccountID, arg.Factor)
+	row := q.db.QueryRow(ctx, getAuthThrottle, arg.AccountID, arg.Factor, arg.Bucket)
 	var i AuthThrottle
 	err := row.Scan(
 		&i.AccountID,
@@ -81,20 +48,223 @@ func (q *Queries) GetAuthThrottle(ctx context.Context, arg GetAuthThrottleParams
 		&i.FailedAttempts,
 		&i.WindowStart,
 		&i.LockedUntil,
+		&i.Bucket,
+		&i.LastAttemptAt,
 	)
 	return i, err
 }
 
+const isTrustedBrowser = `-- name: IsTrustedBrowser :one
+SELECT EXISTS (
+    SELECT 1 FROM trusted_browser
+    WHERE account_id = $1
+      AND browser_hash = $2
+      AND last_seen_at >= now() - ($3::bigint || ' microseconds')::interval
+)
+`
+
+type IsTrustedBrowserParams struct {
+	AccountID    int32  `json:"accountId"`
+	BrowserHash  string `json:"browserHash"`
+	MaxAgeMicros int64  `json:"maxAgeMicros"`
+}
+
+func (q *Queries) IsTrustedBrowser(ctx context.Context, arg IsTrustedBrowserParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isTrustedBrowser, arg.AccountID, arg.BrowserHash, arg.MaxAgeMicros)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const listAuthThrottleLocks = `-- name: ListAuthThrottleLocks :many
+SELECT factor, bucket, failed_attempts, locked_until
+FROM auth_throttle
+WHERE account_id = $1 AND locked_until > now()
+ORDER BY locked_until DESC
+`
+
+type ListAuthThrottleLocksRow struct {
+	Factor         string             `json:"factor"`
+	Bucket         string             `json:"bucket"`
+	FailedAttempts int32              `json:"failedAttempts"`
+	LockedUntil    pgtype.Timestamptz `json:"lockedUntil"`
+}
+
+// The account's active sign-in locks, for the admin view.
+func (q *Queries) ListAuthThrottleLocks(ctx context.Context, accountID int32) ([]ListAuthThrottleLocksRow, error) {
+	rows, err := q.db.Query(ctx, listAuthThrottleLocks, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAuthThrottleLocksRow
+	for rows.Next() {
+		var i ListAuthThrottleLocksRow
+		if err := rows.Scan(
+			&i.Factor,
+			&i.Bucket,
+			&i.FailedAttempts,
+			&i.LockedUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const pruneTrustedBrowsers = `-- name: PruneTrustedBrowsers :exec
+DELETE FROM trusted_browser
+WHERE account_id = $1
+  AND last_seen_at < now() - ($2::bigint || ' microseconds')::interval
+`
+
+type PruneTrustedBrowsersParams struct {
+	AccountID    int32 `json:"accountId"`
+	MaxAgeMicros int64 `json:"maxAgeMicros"`
+}
+
+// Forgets browsers that have not signed in to the account for longer than the
+// browser cookie lives.
+func (q *Queries) PruneTrustedBrowsers(ctx context.Context, arg PruneTrustedBrowsersParams) error {
+	_, err := q.db.Exec(ctx, pruneTrustedBrowsers, arg.AccountID, arg.MaxAgeMicros)
+	return err
+}
+
+const releaseAuthAttempt = `-- name: ReleaseAuthAttempt :exec
+UPDATE auth_throttle
+SET failed_attempts = GREATEST(failed_attempts - 1, 0),
+    locked_until = CASE WHEN failed_attempts = $1::int THEN NULL ELSE locked_until END
+WHERE account_id = $2 AND factor = $3 AND bucket = $4
+`
+
+type ReleaseAuthAttemptParams struct {
+	Charged   int32  `json:"charged"`
+	AccountID int32  `json:"accountId"`
+	Factor    string `json:"factor"`
+	Bucket    string `json:"bucket"`
+}
+
+// Gives back a charge whose credential was never checked (no hash slot, the
+// request ended, or a later step failed after a right credential). A charge is
+// only taken while the bucket is unlocked, so when no other charge followed
+// (the count is still the one this charge left, @charged) the lock it set is
+// dropped too, restoring the bucket as it was. When another charge followed,
+// that charge's lock stands and only the count is given back.
+func (q *Queries) ReleaseAuthAttempt(ctx context.Context, arg ReleaseAuthAttemptParams) error {
+	_, err := q.db.Exec(ctx, releaseAuthAttempt,
+		arg.Charged,
+		arg.AccountID,
+		arg.Factor,
+		arg.Bucket,
+	)
+	return err
+}
+
+const reserveAuthAttempt = `-- name: ReserveAuthAttempt :one
+INSERT INTO auth_throttle (account_id, factor, bucket, failed_attempts, window_start, last_attempt_at, locked_until)
+VALUES (
+    $1, $2, $3, 1, now(), now(),
+    CASE
+        WHEN ($4::bigint[])[1] > 0 THEN now() + (($4::bigint[])[1] || ' microseconds')::interval
+        ELSE NULL
+    END
+)
+ON CONFLICT (account_id, factor, bucket) DO UPDATE
+SET failed_attempts = CASE
+        WHEN auth_throttle.last_attempt_at < now() - ($5::bigint || ' microseconds')::interval THEN 1
+        ELSE auth_throttle.failed_attempts + 1
+    END,
+    window_start = CASE
+        WHEN auth_throttle.last_attempt_at < now() - ($5::bigint || ' microseconds')::interval THEN now()
+        ELSE auth_throttle.window_start
+    END,
+    last_attempt_at = now(),
+    locked_until = (
+        SELECT CASE WHEN micros > 0 THEN now() + (micros || ' microseconds')::interval ELSE NULL END
+        FROM (
+            SELECT ($4::bigint[])[LEAST(
+                CASE
+                    WHEN auth_throttle.last_attempt_at < now() - ($5::bigint || ' microseconds')::interval THEN 1
+                    ELSE auth_throttle.failed_attempts + 1
+                END,
+                array_length($4::bigint[], 1))] AS micros
+        ) sub
+    )
+WHERE auth_throttle.locked_until IS NULL OR auth_throttle.locked_until <= now()
+RETURNING failed_attempts, locked_until
+`
+
+type ReserveAuthAttemptParams struct {
+	AccountID      int32   `json:"accountId"`
+	Factor         string  `json:"factor"`
+	Bucket         string  `json:"bucket"`
+	ScheduleMicros []int64 `json:"scheduleMicros"`
+	QuietMicros    int64   `json:"quietMicros"`
+}
+
+type ReserveAuthAttemptRow struct {
+	FailedAttempts int32              `json:"failedAttempts"`
+	LockedUntil    pgtype.Timestamptz `json:"lockedUntil"`
+}
+
+// Charges one attempt to (account, factor, bucket) before the credential is
+// checked, in one statement: it succeeds only while the bucket is not locked,
+// and the count and the lock it sets for the next attempt come from the same
+// row version. Concurrent attempts serialize on the row lock that ON CONFLICT
+// takes, and each sees the lock the one before it set, so a burst gets no more
+// evaluations than the schedule allows (PHB-201). A failed attempt then needs
+// no further write; a successful one deletes the row (ResetAuthThrottle).
+//
+// schedule_micros[i] is the lock (in microseconds) applied once the i-th
+// consecutive attempt has been charged (1-indexed; 0 = no lock yet); indexing
+// past the end clamps to the last entry. A bucket whose last attempt is older
+// than quiet_micros starts over at 1. No row is returned while the bucket is
+// locked.
+func (q *Queries) ReserveAuthAttempt(ctx context.Context, arg ReserveAuthAttemptParams) (ReserveAuthAttemptRow, error) {
+	row := q.db.QueryRow(ctx, reserveAuthAttempt,
+		arg.AccountID,
+		arg.Factor,
+		arg.Bucket,
+		arg.ScheduleMicros,
+		arg.QuietMicros,
+	)
+	var i ReserveAuthAttemptRow
+	err := row.Scan(&i.FailedAttempts, &i.LockedUntil)
+	return i, err
+}
+
 const resetAuthThrottle = `-- name: ResetAuthThrottle :exec
-DELETE FROM auth_throttle WHERE account_id = $1 AND factor = $2
+DELETE FROM auth_throttle WHERE account_id = $1 AND factor = $2 AND bucket = $3
 `
 
 type ResetAuthThrottleParams struct {
 	AccountID int32  `json:"accountId"`
 	Factor    string `json:"factor"`
+	Bucket    string `json:"bucket"`
 }
 
 func (q *Queries) ResetAuthThrottle(ctx context.Context, arg ResetAuthThrottleParams) error {
-	_, err := q.db.Exec(ctx, resetAuthThrottle, arg.AccountID, arg.Factor)
+	_, err := q.db.Exec(ctx, resetAuthThrottle, arg.AccountID, arg.Factor, arg.Bucket)
+	return err
+}
+
+const touchTrustedBrowser = `-- name: TouchTrustedBrowser :exec
+INSERT INTO trusted_browser (account_id, browser_hash)
+VALUES ($1, $2)
+ON CONFLICT (account_id, browser_hash) DO UPDATE SET last_seen_at = now()
+`
+
+type TouchTrustedBrowserParams struct {
+	AccountID   int32  `json:"accountId"`
+	BrowserHash string `json:"browserHash"`
+}
+
+// Records that the browser signed in to the account.
+func (q *Queries) TouchTrustedBrowser(ctx context.Context, arg TouchTrustedBrowserParams) error {
+	_, err := q.db.Exec(ctx, touchTrustedBrowser, arg.AccountID, arg.BrowserHash)
 	return err
 }

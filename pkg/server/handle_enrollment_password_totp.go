@@ -139,6 +139,10 @@ func (s *Server) handleEnrollmentPasswordTOTPVerifyHTTP(w http.ResponseWriter, r
 	defer tx.Rollback(r.Context()) //nolint:errcheck
 	qtx := tx.Queries()
 
+	if err := lockResetTarget(r.Context(), qtx, e); err != nil {
+		writeAuthErr(w, fmt.Errorf("enrollment/password-totp/verify: lock account: %w", err))
+		return
+	}
 	consumed, err := enrollment.ConsumeEnrollment(r.Context(), qtx, token)
 	if err != nil {
 		writeAuthErr(w, err)
@@ -243,6 +247,10 @@ func (s *Server) handleEnrollmentPasswordTOTPVerifyHTTP(w http.ResponseWriter, r
 		// EnrollConfirmedForTx).
 		if derr := qtx.DeleteAllCredentialsForAccount(r.Context(), a.ID); derr != nil {
 			writeAuthErr(w, fmt.Errorf("enrollment/password-totp/verify reset: delete creds: %w", derr))
+			return
+		}
+		if serr := settleCompletedReset(r.Context(), qtx, a.ID); serr != nil {
+			writeAuthErr(w, fmt.Errorf("enrollment/password-totp/verify reset: %w", serr))
 			return
 		}
 		acct = a

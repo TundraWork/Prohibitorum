@@ -933,7 +933,8 @@ export type PairingCompletion =
   | { outcome: "expired" };
 
 /**
- * Signs this device in with a pairing another device approved. A pairing that
+ * Signs this device in with a pairing another device approved; the server
+ * reads which pairing from the cookie it set on this browser. A pairing that
  * ran out or was used up in the meantime is an outcome rather than a failure:
  * the page shows it as expired and offers a new code, so there is nothing for
  * the toast to say.
@@ -943,10 +944,8 @@ export function pairingCompleteMutationOptions(returnTo: string | undefined) {
     retry: false,
     gcTime: 0,
     mutationFn: async ({
-      pairingId,
       remember,
     }: {
-      pairingId: string;
       remember: boolean;
     }): Promise<PairingCompletion> => {
       try {
@@ -956,7 +955,7 @@ export function pairingCompleteMutationOptions(returnTo: string | undefined) {
               params: {
                 query: returnTo === undefined ? {} : { return_to: returnTo },
               },
-              body: { pairingId, remember },
+              body: { remember },
             }),
           ),
         );
@@ -1131,6 +1130,32 @@ export function deleteAccountMutationOptions(queryClient: QueryClient) {
       );
     },
     onSuccess: () => invalidateAfterDelete(queryClient, ["admin", "accounts"]),
+  });
+}
+
+/**
+ * Unlocks every sign-in method of an account that failed attempts locked.
+ * It reopens guessing against the account, so it asks for sudo.
+ */
+export function clearAccountSignInLocksMutationOptions(
+  queryClient: QueryClient,
+) {
+  return mutationOptions({
+    meta: { success: successMessage.clearSignInLocks },
+    retry: false,
+    mutationFn: async (id: number) => {
+      await runWithSudo(
+        () =>
+          client.POST("/api/prohibitorum/accounts/sign-in-locks/clear", {
+            body: { id },
+          }),
+        sudoReason.clearSignInLocks,
+      );
+    },
+    onSuccess: (_result, id) =>
+      queryClient.invalidateQueries({
+        queryKey: ["admin", "accounts", id, "sign-in-locks"],
+      }),
   });
 }
 

@@ -275,11 +275,13 @@ export const pairingPollMs = 2500;
 /**
  * Where a pairing this device started stands, read every 2.5 seconds while it
  * is still waiting for the other device and not after. A failed read is not
- * reported: the next one is on its way, and the page keeps waiting.
+ * reported: the next one is on its way, and the page keeps waiting. The server
+ * finds the pairing from the cookie it set on this browser at the start;
+ * `code` only keeps each pairing's reads apart in the cache.
  */
-export function pairingStatusQueryOptions(id: string) {
+export function pairingStatusQueryOptions(code: string) {
   return queryOptions({
-    queryKey: ["public", "pairing-status", id],
+    queryKey: ["public", "pairing-status", code],
     staleTime: 0,
     refetchOnWindowFocus: false,
     meta: { quiet: true },
@@ -289,10 +291,7 @@ export function pairingStatusQueryOptions(id: string) {
         : false,
     queryFn: ({ signal }): Promise<PairingStatus> =>
       requireJsonData(
-        client.GET("/api/prohibitorum/auth/devices/pair/status", {
-          params: { query: { id } },
-          signal,
-        }),
+        client.GET("/api/prohibitorum/auth/devices/pair/status", { signal }),
       ),
   });
 }
@@ -587,6 +586,24 @@ export function accountSessionsQueryOptions(id: number) {
     queryFn: ({ signal }) =>
       requireJsonData(
         client.GET("/api/prohibitorum/accounts/{id}/sessions", {
+          params: { path: { id } },
+          signal,
+        }),
+      ),
+  });
+}
+
+/**
+ * The account's sign-in methods locked by failed attempts. A lock lasts
+ * minutes, so the list is read fresh each time the page asks.
+ */
+export function accountSignInLocksQueryOptions(id: number) {
+  return queryOptions({
+    queryKey: ["admin", "accounts", id, "sign-in-locks"] as const,
+    staleTime: 0,
+    queryFn: ({ signal }) =>
+      requireJsonData(
+        client.GET("/api/prohibitorum/accounts/{id}/sign-in-locks", {
           params: { path: { id } },
           signal,
         }),

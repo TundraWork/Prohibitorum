@@ -1,24 +1,31 @@
-// Package pairing implements the device-pairing short-code ceremony for
-// adding a passkey from a second device. Used to add a new device's passkey
-// to an existing account without transferring a bearer token (URL) between
-// devices.
+// Package pairing implements the device-pairing short-code ceremony: a
+// signed-in device approves a session for a new device without any bearer
+// value moving between the two.
 //
 // Flow:
-//  1. New device (PC) calls NewPairing(); receives pairingID + human code.
-//  2. PC displays the code; polls Get(pairingID) waiting for approval.
-//  3. User opens /me on an authenticated device, enters the code,
-//     server calls ApproveByCode(code, accountID) → binds pairing to user.
-//  4. PC sees status=approved on next poll, runs the WebAuthn ceremony,
-//     calls Consume(pairingID).
+//  1. The new device calls New(); it receives the human code and a browser
+//     secret that the handler sets as an HttpOnly cookie on that browser.
+//  2. The new device shows the code and polls the pairing's status with the
+//     cookie.
+//  3. The user enters the code on a signed-in device and approves it there
+//     (fresh sudo); Approve binds the pairing to that account and records how
+//     the approving session authenticated.
+//  4. The new device sees status=approved and redeems the pairing with the
+//     cookie (Consume); the session it gets inherits the approver's amr and
+//     upstream IdP.
 //
 // Security:
-//   - The code is NOT a bearer token. It's a label for a specific pending
-//     pairing initiated by a specific browser session. Intercepting it
-//     does not let an attacker register their device — the pairing they'd
-//     need is bound to the originating PC's session.
-//   - Approving on /me requires an authenticated session (gate enforced
-//     by the calling handler).
-//   - Short TTL (PairingTTL) bounds the brute-force / interception window.
+//   - The code is NOT a bearer value. It only names a pending pairing so the
+//     approver can find it. Status and redemption need the browser secret,
+//     which only the initiating browser holds (HttpOnly cookie) and which
+//     the server keeps only as a SHA-256 digest: the record ID is that
+//     digest, so KV contents, logs and audit rows never hold a redeemable
+//     value.
+//   - Logs and audit rows carry Ref(), a short prefix of the digest, for
+//     correlation.
+//   - Approving requires an authenticated session with fresh sudo (gate
+//     enforced by the calling handler).
+//   - Short TTL (PairingTTL) bounds the interception window.
 //
 // Storage: ephemeral; in-memory KV with TTL is enough. No DB rows.
 package pairing
@@ -26,6 +33,9 @@ package pairing
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -51,14 +61,15 @@ const codeLen = 8
 type PairingStatus string
 
 const (
-	PairingPending   PairingStatus = "pending"
-	PairingApproved  PairingStatus = "approved"
-	PairingConsumed  PairingStatus = "consumed"
+	PairingPending  PairingStatus = "pending"
+	PairingApproved PairingStatus = "approved"
+	PairingConsumed PairingStatus = "consumed"
 )
 
 // Pairing is the KV-persisted state for one pairing attempt. Two keys point
 // at it: pairing:id:<id> (canonical record) and pairing:code:<code> (lookup
-// from approve endpoint). Both share the same TTL.
+// from approve endpoint). Both share the same TTL. ID is IDForSecret of the
+// initiating browser's secret.
 //
 // IMPORTANT: pairing does NOT carry a WebAuthn ceremony. It only proves "the
 // holder of an authenticated session on Device A authorized issuing a
@@ -69,14 +80,19 @@ const (
 // substituted handle gets locked into the authenticator's local storage —
 // breaking future discoverable login on that device.
 type Pairing struct {
-	ID           string               `json:"id"`
-	Code         string               `json:"code"`
-	Status       PairingStatus        `json:"status"`
-	ApprovedFor  int32                `json:"approved_for,omitempty"` // 0 until approved
-	InitiatorUA  string               `json:"initiator_ua,omitempty"`
-	InitiatorIP  string               `json:"initiator_ip,omitempty"`
-	CreatedAt    time.Time            `json:"created_at"`
-	ExpiresAt    time.Time            `json:"expires_at"`
+	ID          string        `json:"id"`
+	Code        string        `json:"code"`
+	Status      PairingStatus `json:"status"`
+	ApprovedFor int32         `json:"approved_for,omitempty"` // 0 until approved
+	// ApprovedAMR and ApprovedUpstreamIDPID record how the approving session
+	// authenticated; the session the new device redeems inherits them, so it
+	// never claims a method that did not happen.
+	ApprovedAMR           []string  `json:"approved_amr,omitempty"`
+	ApprovedUpstreamIDPID *int64    `json:"approved_upstream_idp_id,omitempty"`
+	InitiatorUA           string    `json:"initiator_ua,omitempty"`
+	InitiatorIP           string    `json:"initiator_ip,omitempty"`
+	CreatedAt             time.Time `json:"created_at"`
+	ExpiresAt             time.Time `json:"expires_at"`
 }
 
 // PairingStore wraps a KV with the pairing key prefixes and JSON marshalling.
@@ -89,19 +105,47 @@ func NewPairingStore(store kv.Store) *PairingStore {
 	return &PairingStore{kv: store}
 }
 
-func pairingIDKey(id string) string   { return "pairing:id:" + id }
+func pairingIDKey(id string) string     { return "pairing:id:" + id }
 func pairingCodeKey(code string) string { return "pairing:code:" + code }
 
-// New creates a pending pairing and persists it. Returns the just-created
-// object; the caller (HTTP handler) returns code + pairingID to the PC.
-func (s *PairingStore) New(ctx context.Context, ua, ip string) (*Pairing, error) {
-	id, err := randomID()
-	if err != nil {
-		return nil, err
+// Approval is how the approving session authenticated.
+type Approval struct {
+	AccountID     int32
+	AMR           []string
+	UpstreamIDPID *int64
+}
+
+// IDForSecret is the record ID of the pairing a browser secret opens: the
+// hex SHA-256 of the secret.
+func IDForSecret(secret string) string {
+	sum := sha256.Sum256([]byte(secret))
+	return hex.EncodeToString(sum[:])
+}
+
+// refLen is how much of the record ID Ref exposes.
+const refLen = 12
+
+// Ref is a short, non-redeemable reference to the pairing for logs and audit
+// rows.
+func (p *Pairing) Ref() string {
+	if len(p.ID) <= refLen {
+		return p.ID
 	}
+	return p.ID[:refLen]
+}
+
+// New creates a pending pairing and persists it. It returns the pairing and
+// the browser secret that opens it; the caller hands the secret to the
+// initiating browser only, and the server keeps nothing but its digest.
+func (s *PairingStore) New(ctx context.Context, ua, ip string) (*Pairing, string, error) {
+	secret, err := randomSecret()
+	if err != nil {
+		return nil, "", err
+	}
+	id := IDForSecret(secret)
 	code, err := randomCode()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	now := time.Now().UTC()
 	p := &Pairing{
@@ -114,15 +158,15 @@ func (s *PairingStore) New(ctx context.Context, ua, ip string) (*Pairing, error)
 		ExpiresAt:   now.Add(PairingTTL),
 	}
 	if err := s.put(ctx, p); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	// Code → id pointer, same TTL. Approve endpoint reads this first.
 	if err := s.kv.SetEx(ctx, pairingCodeKey(code), id, PairingTTL); err != nil {
 		// Best-effort cleanup; the canonical record will time out anyway.
 		_ = s.kv.Del(ctx, pairingIDKey(id))
-		return nil, fmt.Errorf("pairing: store code index: %w", err)
+		return nil, "", fmt.Errorf("pairing: store code index: %w", err)
 	}
-	return p, nil
+	return p, secret, nil
 }
 
 // GetByID returns the pairing or ErrPairingNotFound if unknown / expired.
@@ -161,7 +205,7 @@ func (s *PairingStore) LookupByCode(ctx context.Context, code string) (*Pairing,
 }
 
 // Approve transitions a pending pairing to approved and binds it to
-// accountID, atomically replacing the exact pending JSON with the approved
+// a.AccountID, recording a's authentication methods, atomically replacing the exact pending JSON with the approved
 // JSON via KV CompareAndSwap while preserving the remaining TTL. This
 // serializes concurrent approvals: exactly one caller's CAS matches the
 // pending bytes and wins; every rival sees either the winner's approved
@@ -172,7 +216,8 @@ func (s *PairingStore) LookupByCode(ctx context.Context, code string) (*Pairing,
 // records this account as approved, Approve is a no-op. A re-approval by a
 // different account is rejected — the CAS expected value is the pending
 // bytes (not the rival's approved bytes), so it cannot match.
-func (s *PairingStore) Approve(ctx context.Context, p *Pairing, accountID int32) error {
+func (s *PairingStore) Approve(ctx context.Context, p *Pairing, a Approval) error {
+	accountID := a.AccountID
 	// Fast path: the caller already holds the canonical approved state for
 	// this account — idempotent no-op. We only trust this after the caller
 	// read the canonical record (not a stale pre-approve object), so the
@@ -199,6 +244,8 @@ func (s *PairingStore) Approve(ctx context.Context, p *Pairing, accountID int32)
 	updated := *p
 	updated.Status = PairingApproved
 	updated.ApprovedFor = accountID
+	updated.ApprovedAMR = a.AMR
+	updated.ApprovedUpstreamIDPID = a.UpstreamIDPID
 	newRaw, err := json.Marshal(&updated)
 	if err != nil {
 		return fmt.Errorf("pairing: marshal approved: %w", err)
@@ -214,8 +261,7 @@ func (s *PairingStore) Approve(ctx context.Context, p *Pairing, accountID int32)
 		return authn.ErrPairingState()
 	}
 	// Reflect the transition in the caller's in-memory copy.
-	p.Status = PairingApproved
-	p.ApprovedFor = accountID
+	*p = updated
 	return nil
 }
 
@@ -347,19 +393,13 @@ func FormatPairingCode(s string) string {
 	return s[:4] + "-" + s[4:]
 }
 
-func randomID() (string, error) {
-	b := make([]byte, 16)
+// randomSecret is the browser secret: 32 random bytes, base64url.
+func randomSecret() (string, error) {
+	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("pairing: random id: %w", err)
+		return "", fmt.Errorf("pairing: random secret: %w", err)
 	}
-	// base32-ish hex for URL-safety; pairing IDs are not user-visible.
-	const hex = "0123456789abcdef"
-	out := make([]byte, len(b)*2)
-	for i, by := range b {
-		out[i*2] = hex[by>>4]
-		out[i*2+1] = hex[by&0xf]
-	}
-	return string(out), nil
+	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
 func randomCode() (string, error) {

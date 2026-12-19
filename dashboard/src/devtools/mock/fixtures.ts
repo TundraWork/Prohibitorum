@@ -59,6 +59,7 @@ type Session = components["schemas"]["SessionView"];
 type MyAvatar = components["schemas"]["MyAvatarView"];
 type MyAvatarSource = components["schemas"]["MyAvatarSourceView"];
 type SessionListItem = components["schemas"]["SessionListItem"];
+type SignInLock = components["schemas"]["SignInLock"];
 type Identity = components["schemas"]["AccountIdentityView"];
 type Token = components["schemas"]["PersonalAccessTokenView"];
 type TokenApp = components["schemas"]["TokenApp"];
@@ -1198,7 +1199,6 @@ function sudoMethods(config: MockConfig): {
 function pairing(code: string, config: MockConfig): DevicePairing {
   const expiresIn = clampPairingExpiry(config.pairing.expiresInSeconds);
   return {
-    pairingId: `mock-pairing-${code}`,
     displayCode: code,
     initiatorUa: userAgents.chromeWindows,
     initiatorIp: config.pairing.sameNetwork ? currentSessionIp : "198.51.100.7",
@@ -1210,11 +1210,13 @@ function pairing(code: string, config: MockConfig): DevicePairing {
 
 /**
  * The pairing `/pair` started, as the mock remembers it between the page's
- * reads: its id and code, when it runs out, and how many times its status has
- * been read. Starting a pairing replaces it, and completing one clears it.
+ * reads: its code, when it runs out, and how many times its status has been
+ * read. It stands in for the server's pairing cookie, which names the one
+ * pairing this browser started: starting a pairing replaces it, and
+ * completing one clears it.
  */
 let startedPairing:
-  | { id: string; code: string; expiresAt: number; reads: number }
+  | { code: string; expiresAt: number; reads: number }
   | undefined;
 let pairingsStarted = 0;
 
@@ -1233,30 +1235,24 @@ function startPairing(config: MockConfig): MockReply {
     config.publicFlows.pairing.expiresInSeconds,
   );
   const expiresAt = Date.now() + expiresIn * 1000;
-  startedPairing = {
-    id: `mock-new-device-${pairingsStarted}`,
-    code,
-    expiresAt,
-    reads: 0,
-  };
+  startedPairing = { code, expiresAt, reads: 0 };
   return json({
-    pairingId: startedPairing.id,
     code,
     displayCode: `${code.slice(0, 4)}-${code.slice(4)}`,
     expiresAt: new Date(expiresAt).toISOString(),
   });
 }
 
-/** The started pairing `id` names, while it is still good. */
-function livePairing(id: string | null | undefined) {
-  if (startedPairing === undefined || startedPairing.id !== id) return;
+/** The pairing this browser started, while it is still good. */
+function livePairing() {
+  if (startedPairing === undefined) return;
   if (Date.now() >= startedPairing.expiresAt) return;
   return startedPairing;
 }
 
 /** Pending until the configured read, then approved; anything else has expired. */
-function pairingStatus(request: MockRequest, config: MockConfig): MockReply {
-  const live = livePairing(new URL(request.url).searchParams.get("id"));
+function pairingStatus(config: MockConfig): MockReply {
+  const live = livePairing();
   if (live === undefined) return json({ status: "expired" });
   live.reads += 1;
   const after = clampCount(config.publicFlows.pairing.approveAfterPolls);
@@ -1267,7 +1263,7 @@ function pairingStatus(request: MockRequest, config: MockConfig): MockReply {
 }
 
 function completePairing(request: MockRequest, config: MockConfig): MockReply {
-  const live = livePairing(stringField(request.body, "pairingId"));
+  const live = livePairing();
   if (live === undefined) {
     return { kind: "error", status: 410, code: "pairing_expired" };
   }
@@ -1772,6 +1768,50 @@ function accountSessions(
         : {}),
     }),
   );
+}
+
+/**
+ * The second account has its password locked on browsers it never signed in
+ * on; the long fixture locks every method, once on a known browser.
+ */
+function accountSignInLocks(
+  index: number,
+  access: MockConfig["admin"]["accountAccess"],
+): SignInLock[] {
+  if (access === "empty") return [];
+  const until = (minutes: number) => iso(minutes * 60_000);
+  if (access === "long") {
+    return [
+      {
+        factor: "password",
+        lockedUntil: until(15),
+        failedAttempts: 14,
+        knownBrowser: false,
+      },
+      {
+        factor: "totp",
+        lockedUntil: until(4),
+        failedAttempts: 11,
+        knownBrowser: false,
+      },
+      {
+        factor: "recovery_code",
+        lockedUntil: until(1),
+        failedAttempts: 3,
+        knownBrowser: true,
+      },
+    ];
+  }
+  return index === 1
+    ? [
+        {
+          factor: "password",
+          lockedUntil: until(15),
+          failedAttempts: 13,
+          knownBrowser: false,
+        },
+      ]
+    : [];
 }
 
 /** Accounts with an even id have none; the others have one of each level. */
@@ -2636,7 +2676,7 @@ function readReply(
     case "/api/prohibitorum/auth/federation/-/flows/{flow}":
       return json(federationFlow(config, new URL(request.url).origin));
     case "/api/prohibitorum/auth/devices/pair/status":
-      return pairingStatus(request, config);
+      return pairingStatus(config);
     case "/api/prohibitorum/me/devices/pair/lookup": {
       const code = new URL(request.url).searchParams.get("code") ?? "";
       return guarded(config, () => json(pairing(code, config)));
@@ -2707,6 +2747,12 @@ function readReply(
           items: accountSessions(id - 1, config.admin.accountAccess),
           nextCursor: "",
         }),
+      );
+    }
+    case "/api/prohibitorum/accounts/{id}/sign-in-locks": {
+      const id = accountIdInPath(request);
+      return guarded(config, () =>
+        json({ items: accountSignInLocks(id - 1, config.admin.accountAccess) }),
       );
     }
     case "/api/prohibitorum/accounts/{id}/tokens": {
@@ -3840,6 +3886,9 @@ function writeReply(
 
     case "/api/prohibitorum/accounts/revoke-sessions":
       return json({ revoked: 1 });
+
+    case "/api/prohibitorum/accounts/sign-in-locks/clear":
+      return empty();
 
     case "/api/prohibitorum/invitations": {
       if (method !== "POST") return undefined;

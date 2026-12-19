@@ -52,6 +52,10 @@ export const successMessage = {
     id: "success.sessions.ended",
     message: "Signed out everywhere",
   }),
+  clearSignInLocks: msg({
+    id: "success.sign-in-locks.cleared",
+    message: "Sign-in unlocked",
+  }),
   unlinkIdentity: msg({
     id: "success.identity.unlinked",
     message: "Identity unlinked",

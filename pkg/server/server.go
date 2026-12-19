@@ -119,6 +119,13 @@ type Server struct {
 	// disabled re-check in /auth/{totp,recovery-code}/verify (Bundle 1 /
 	// Fix 4). Nil in production — falls back to s.queries.
 	accountLookup accountLookupQueries
+	// sessionRowLookup lets tests inject a fake for the session-row read
+	// that pairing approval makes. Nil in production — falls back to
+	// s.queries.
+	sessionRowLookup sessionRowQueries
+	// trustedBrowserOverride lets tests inject a fake for the trusted-browser
+	// writes made at sign-in. Nil in production — falls back to s.queries.
+	trustedBrowserOverride trustedBrowserQueries
 	// listFedOverride lets tests inject a fake for
 	// handleListFederationProvidersHTTP without standing up *db.Queries. Nil
 	// in production — falls back to s.queries.
@@ -238,6 +245,18 @@ type Server struct {
 // accountLookup nil and handlers fall back to s.queries.
 type accountLookupQueries interface {
 	GetAccountByID(ctx context.Context, id int32) (db.Account, error)
+}
+
+// sessionRowQueries reads a session's persisted row (amr, upstream IdP).
+type sessionRowQueries interface {
+	GetSession(ctx context.Context, id string) (db.Session, error)
+}
+
+func (s *Server) sessionRowQ() sessionRowQueries {
+	if s.sessionRowLookup != nil {
+		return s.sessionRowLookup
+	}
+	return s.queries
 }
 
 func newFederationRegistry(oidcAdapter, steamAdapter, vrchatAdapter federation.Adapter) (*federation.Registry, error) {
@@ -373,6 +392,7 @@ func NewServer(ctx context.Context) (*Server, error) {
 	installRequestGuardChain(router, config.PublicOrigins)
 	router.Use(requestBodyLimitMW)
 	router.Use(requestMetaMW(clientIPResolver.IP))
+	router.Use(browserKeyMW(config))
 	browserSessions := sessstore.NewManager(config, queries, sessionStore, clientIPResolver.IP)
 	router.Use(browserSessions.LoadSession())
 	router.Use(diagnosticCaptureMW(diagStore))
@@ -385,7 +405,7 @@ func NewServer(ctx context.Context) (*Server, error) {
 	registerSecurityScheme(api, sessstore.SessionCookieNameFor(config))
 
 	auditWriter := audit.NewWriter(queries)
-	throttle := authn.NewThrottle(queries, config.Auth.ThrottleSchedule, auditWriter)
+	throttle := authn.NewThrottle(queries, config.Auth.ThrottleSchedule, auditWriter).WithQuietPeriod(config.Auth.ThrottleQuietPeriod)
 	password.SetMaxConcurrent(config.PasswordHashMaxConcurrent)
 	passwordStore := password.NewStore(queries, config.PasswordHashParams, throttle, auditWriter)
 	totpTxRunner := &totp.PoolTxRunner{Pool: conn, Queries: queries}
@@ -896,6 +916,9 @@ func (s *Server) registerOperations() {
 	s.registerAdminBodyOpHTTP(s.router, "POST", "/api/prohibitorum/accounts/tokens/revoke", admin, s.handleRevokeAccountTokenHTTP)
 	registerOp(mgmt, contract.OperationRevokeAccountSessions, s.handleRevokeAccountSessions, admin)
 	registerSudoOp(s, mgmt, contract.OperationReissueEnrollment, s.handleReissueEnrollment, admin)
+	// Lifting a lock re-opens guessing against the account, so it takes sudo.
+	registerOp(mgmt, contract.OperationListAccountSignInLocks, s.handleListAccountSignInLocks, admin)
+	registerSudoOp(s, mgmt, contract.OperationClearAccountSignInLocks, s.handleClearAccountSignInLocks, admin)
 	registerOp(mgmt, contract.OperationCreateInvitation, s.handleCreateInvitation, admin)
 	registerOp(mgmt, contract.OperationListInvitations, s.handleListInvitations, admin)
 	registerOp(mgmt, contract.OperationRevokeInvitation, s.handleRevokeInvitation, admin)

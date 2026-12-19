@@ -536,16 +536,16 @@ func TestSignInAtAccountLimitIssuesNothing(t *testing.T) {
 	t.Run("pairing complete keeps the pairing", func(t *testing.T) {
 		s, f := newPairingTestServer(t)
 		b := fullBrowser(t, s)
-		pairingID := approvedPairing(t, s, 42)
+		secret := approvedPairing(t, s, 42)
 		sessionsBefore := len(f.sessions)
 
-		rec := b.serve(s.handlePairCompleteHTTP, pairCompleteRequest(t, pairingID, ""))
+		rec := b.serve(s.handlePairCompleteHTTP, pairCompleteRequest(t, s, secret, ""))
 		assertErrorCode(t, rec, http.StatusConflict, "account_limit_reached")
 		assertNoSessionCookieSet(t, rec)
 		if len(f.sessions) != sessionsBefore {
 			t.Fatalf("sessions issued = %d, want 0", len(f.sessions)-sessionsBefore)
 		}
-		p, err := s.pairingStore.GetByID(context.Background(), pairingID)
+		p, err := s.pairingStore.GetByID(context.Background(), pairing.IDForSecret(secret))
 		if err != nil || p.Status != pairing.PairingApproved {
 			t.Fatalf("pairing after refusal = %+v (err %v), want still approved", p, err)
 		}
@@ -565,10 +565,12 @@ func TestSignInAtAccountLimitIssuesNothing(t *testing.T) {
 	})
 }
 
+// approvedPairing returns the browser secret of a pairing approved for
+// accountID.
 func approvedPairing(t *testing.T, s *Server, accountID int32) string {
 	t.Helper()
 	ctx := context.Background()
-	p, err := s.pairingStore.New(ctx, "ua/test", "127.0.0.1")
+	p, secret, err := s.pairingStore.New(ctx, "ua/test", "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -576,19 +578,19 @@ func approvedPairing(t *testing.T, s *Server, accountID int32) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.pairingStore.Approve(ctx, loaded, accountID); err != nil {
+	if err := s.pairingStore.Approve(ctx, loaded, hwkApproval(accountID)); err != nil {
 		t.Fatal(err)
 	}
-	return p.ID
+	return secret
 }
 
 func TestPairCompleteAddsAccountBesideSignedInOne(t *testing.T) {
 	s, _ := newPairingTestServer(t)
 	b := newTestBrowser(t, s)
 	b.signIn(5, false)
-	pairingID := approvedPairing(t, s, 42)
+	secret := approvedPairing(t, s, 42)
 
-	rec := b.serve(s.handlePairCompleteHTTP, pairCompleteRequest(t, pairingID, "/devices"))
+	rec := b.serve(s.handlePairCompleteHTTP, pairCompleteRequest(t, s, secret, "/devices"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}

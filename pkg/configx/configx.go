@@ -155,6 +155,9 @@ type AuthConfig struct {
 	// last entry once the attempt count exceeds the schedule length. A zero
 	// duration means "no lockout for this attempt".
 	ThrottleSchedule []time.Duration `mapstructure:"throttle_schedule"`
+	// ThrottleQuietPeriod is how long a failure count must see no attempt
+	// before it starts over.
+	ThrottleQuietPeriod time.Duration `mapstructure:"throttle_quiet_period"`
 	// SudoTTL is the recent-auth window: how long after a full authentication
 	// (or an explicit step-up) sensitive endpoints accept the session without a
 	// fresh step-up.
@@ -290,6 +293,7 @@ func Parse() (*Config, error) {
 		time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute,
 		15 * time.Minute,
 	})
+	viper.SetDefault("auth.throttle_quiet_period", 24*time.Hour)
 	viper.SetDefault("auth.sudo_ttl", 30*time.Minute)
 	viper.SetDefault("auth.partial_session_ttl", 5*time.Minute)
 

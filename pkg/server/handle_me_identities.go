@@ -330,7 +330,7 @@ func (s *Server) handleMeIdentitiesLinkBeginHTTP(w http.ResponseWriter, r *http.
 func (s *Server) handleMeIdentitiesLinkCallbackHTTP(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	browserToken := ""
-	if cookie, cookieErr := r.Cookie(sessstore.FedStateCookieName); cookieErr == nil {
+	if cookie, cookieErr := r.Cookie(sessstore.CookieNameFor(s.config, sessstore.FedStateCookieName)); cookieErr == nil {
 		browserToken = cookie.Value
 	}
 	sess := s.linkFlowSession(r, q.Get("state"), browserToken)

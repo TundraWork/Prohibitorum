@@ -77,11 +77,11 @@ func TestNavigationMW(t *testing.T) {
 		}
 		var handoff *http.Cookie
 		for _, c := range rr.Result().Cookies() {
-			if c.Name == sessstore.HandoffCookieName {
+			if c.Name == sessstore.CookieNameFor(cfg, sessstore.HandoffCookieName) {
 				handoff = c
 			}
 		}
-		if handoff == nil || !handoff.HttpOnly || handoff.Path != handoffPath {
+		if handoff == nil || !handoff.HttpOnly || handoff.Path != "/" {
 			t.Fatalf("handoff cookie = %+v", handoff)
 		}
 

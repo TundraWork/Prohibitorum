@@ -117,7 +117,7 @@ func (w *navigationWriter) WriteHeader(code int) {
 			w.ResponseWriter.WriteHeader(code)
 			return
 		}
-		http.SetCookie(w.ResponseWriter, sessstore.HandoffCookie(w.cfg, handoffPath, key))
+		http.SetCookie(w.ResponseWriter, sessstore.HandoffCookie(w.cfg, key))
 		named = handoffPath
 	}
 	w.named = true
@@ -196,8 +196,8 @@ func holdRedirect(r *http.Request, store kv.Store, location string) (string, err
 // continue, and the error page says so.
 func (s *Server) handleNavigationHandoff(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	http.SetCookie(w, sessstore.ClearedHandoffCookie(s.config, handoffPath))
-	c, err := r.Cookie(sessstore.HandoffCookieName)
+	http.SetCookie(w, sessstore.ClearedHandoffCookie(s.config))
+	c, err := r.Cookie(sessstore.CookieNameFor(s.config, sessstore.HandoffCookieName))
 	if err != nil || c.Value == "" {
 		weberr.RedirectToError(w, r, "invalid_request", weberr.NewRef())
 		return

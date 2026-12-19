@@ -195,7 +195,7 @@ func (s *Server) handleFederationCallbackHTTP(w http.ResponseWriter, r *http.Req
 	// Anti-forgery binding (N4): the cookie set at /login must come back here.
 	// Absent/mismatched → HandleCallback rejects via the state's BrowserBinding.
 	browserToken := ""
-	if c, cerr := r.Cookie(sessstore.FedStateCookieName); cerr == nil {
+	if c, cerr := r.Cookie(sessstore.CookieNameFor(s.config, sessstore.FedStateCookieName)); cerr == nil {
 		browserToken = c.Value
 	}
 

@@ -224,7 +224,7 @@ func (s *Server) handleSendMyEmailCode(ctx context.Context, in *sendMyEmailCodeI
 		return nil, authErrToHuma(authn.ErrEmailAlreadyVerified())
 	}
 
-	wait, ok := s.emailLimits.AllowCodeSend(ctx, sess.Account.ID, row.ID, row.Address)
+	wait, ok := s.emailLimits.AllowCodeSend(ctx, sess.Account.ID, row.ID, lower(row.Address))
 	if !ok {
 		return nil, rateLimitedHuma(wait)
 	}

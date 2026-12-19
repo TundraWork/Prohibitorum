@@ -1,13 +1,17 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"prohibitorum/pkg/authn"
 	"prohibitorum/pkg/contract"
+	"prohibitorum/pkg/db"
+	"prohibitorum/pkg/logx"
 	sessstore "prohibitorum/pkg/session"
 )
 
@@ -117,7 +121,56 @@ func (s *Server) issueBrowserSession(w http.ResponseWriter, r *http.Request, p s
 		return nil, err
 	}
 	s.bindChooserTicket(r, returnTo, p.AccountID)
+	s.trustBrowser(w, r, p.AccountID)
 	return sess, nil
+}
+
+// trustedBrowserQueries records which browsers have signed in to an account.
+type trustedBrowserQueries interface {
+	TouchTrustedBrowser(ctx context.Context, arg db.TouchTrustedBrowserParams) error
+	PruneTrustedBrowsers(ctx context.Context, arg db.PruneTrustedBrowsersParams) error
+}
+
+func (s *Server) trustedBrowserQ() trustedBrowserQueries {
+	if s.trustedBrowserOverride != nil {
+		return s.trustedBrowserOverride
+	}
+	if s.queries == nil {
+		return nil
+	}
+	return s.queries
+}
+
+// trustBrowser remembers that accountID signed in on this browser, giving the
+// browser its own sign-in failure count for the account (PHB-245). The
+// browser cookie is issued on first sign-in and refreshed on every one. Best
+// effort: a failure only leaves the browser on the shared count.
+func (s *Server) trustBrowser(w http.ResponseWriter, r *http.Request, accountID int32) {
+	q := s.trustedBrowserQ()
+	if q == nil {
+		return
+	}
+	value := ""
+	if c, err := r.Cookie(sessstore.CookieNameFor(s.config, sessstore.BrowserCookieName)); err == nil && sessstore.BrowserKey(c.Value) != "" {
+		value = c.Value
+	} else {
+		fresh, err := sessstore.NewBrowserCookieValue()
+		if err != nil {
+			return
+		}
+		value = fresh
+	}
+	http.SetCookie(w, sessstore.BrowserCookie(s.config, value))
+	ctx := r.Context()
+	key := sessstore.BrowserKey(value)
+	if err := q.TouchTrustedBrowser(ctx, db.TouchTrustedBrowserParams{AccountID: accountID, BrowserHash: key}); err != nil {
+		logx.WithContext(ctx).WithError(err).Warn("trusted browser: record sign-in")
+		return
+	}
+	_ = q.PruneTrustedBrowsers(ctx, db.PruneTrustedBrowsersParams{
+		AccountID:    accountID,
+		MaxAgeMicros: int64(authn.TrustedBrowserMaxAge / time.Microsecond),
+	})
 }
 
 // canSignIn reports whether accountID can be signed in on this browser:

@@ -198,6 +198,23 @@ func (q *Queries) ConsumeInviteEnrollment(ctx context.Context, token string) (En
 	return i, err
 }
 
+const consumeResetEnrollmentsForAccount = `-- name: ConsumeResetEnrollmentsForAccount :exec
+UPDATE enrollment
+SET consumed_at = now()
+WHERE intent = 'reset'
+  AND target_account_id = $1::int
+  AND consumed_at IS NULL
+`
+
+// Retires every unused reset link of one account. Reissuing a link,
+// completing a reset and disabling the account all call it, so a link that
+// was superseded, already served its purpose, or belongs to an account an
+// administrator stopped stays unusable (PHB-206).
+func (q *Queries) ConsumeResetEnrollmentsForAccount(ctx context.Context, accountID int32) error {
+	_, err := q.db.Exec(ctx, consumeResetEnrollmentsForAccount, accountID)
+	return err
+}
+
 const countPendingInvitationsByUpstreamIDP = `-- name: CountPendingInvitationsByUpstreamIDP :many
 SELECT federated_upstream_idp_id AS upstream_idp_id, count(*)::int AS pending_invitations
 FROM enrollment

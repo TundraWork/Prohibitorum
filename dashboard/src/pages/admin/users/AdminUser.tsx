@@ -16,6 +16,7 @@ import { AccountPasskeysSection } from "@/pages/admin/users/AccountPasskeysSecti
 import { AccountProfileSection } from "@/pages/admin/users/AccountProfileSection";
 import { AccountRegistrationSection } from "@/pages/admin/users/AccountRegistrationSection";
 import { AccountSessionsSection } from "@/pages/admin/users/AccountSessionsSection";
+import { AccountSignInLocksSection } from "@/pages/admin/users/AccountSignInLocksSection";
 import { AccountTokensSection } from "@/pages/admin/users/AccountTokensSection";
 import { Route } from "@/routes/_protected.admin._admin.users_.$id";
 
@@ -25,8 +26,8 @@ import { Route } from "@/routes/_protected.admin._admin.users_.$id";
  * the record carries it: the single-account read does not.
  *
  * The profile form comes first, then how the account gets in (its identities,
- * passkeys, sessions and tokens) and the link that sets that up, and last the
- * changes that stop it. The record is read once here
+ * passkeys, sessions and tokens), the sign-in methods failed attempts locked,
+ * and the link that sets sign-in up, and last the changes that stop it. The record is read once here
  * and passed down, since the route loader already has it.
  */
 export function AdminUser() {
@@ -108,6 +109,7 @@ export function AdminUser() {
         <AccountSessionsSection accountId={account.id} />
         <AccountTokensSection accountId={account.id} />
       </div>
+      <AccountSignInLocksSection accountId={account.id} />
       <AccountRegistrationSection accountId={account.id} />
       <AccountDangerSection
         account={account}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -246,5 +247,27 @@ func TestForwardAuth_RedisRenewalIntegration(t *testing.T) {
 	}
 	if loadFASession(ctx, store, expired) != nil {
 		t.Fatal("expired key recreated")
+	}
+}
+
+// TestForwardAuth_SessionStoredUnderDigest: the KV entry of a forward-auth
+// session is keyed by the digest of its cookie token, so the store never
+// holds a value that works as the cookie (PHB-237).
+func TestForwardAuth_SessionStoredUnderDigest(t *testing.T) {
+	ctx := context.Background()
+	store := kv.NewMemoryStore()
+	token, err := mintFASession(ctx, store, faSession{AccountID: 42, ClientID: "svc"}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := store.ScanEntries(ctx, "fa:session:*", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Entries) != 1 || strings.Contains(page.Entries[0].Key, token) || page.Entries[0].Key != kv.TokenKey("fa:session:", token) {
+		t.Fatalf("stored entries = %+v", page.Entries)
+	}
+	if s := loadFASession(ctx, store, token); s == nil || s.AccountID != 42 {
+		t.Fatalf("loadFASession by the token = %+v", s)
 	}
 }

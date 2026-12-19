@@ -41,7 +41,6 @@ function session(index: number, userAgent: string): Session {
 
 function pairing(overrides: Partial<DevicePairing> = {}): DevicePairing {
   return {
-    pairingId: "pairing-1",
     displayCode: "ABCD-2345",
     initiatorUa: chromeWindows,
     initiatorIp: "198.51.100.7",

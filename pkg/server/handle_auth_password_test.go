@@ -37,6 +37,7 @@ import (
 
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/authn"
+	"prohibitorum/pkg/authn/authntest"
 	"prohibitorum/pkg/clientip"
 	"prohibitorum/pkg/configx"
 	"prohibitorum/pkg/credential/totp"
@@ -135,7 +136,7 @@ type fakeAuthQueries struct {
 	nextRecID          int32
 	consumeRecoveryErr error
 
-	throttle map[string]db.AuthThrottle
+	throttle *authntest.ThrottleStore
 	events   []db.InsertCredentialEventParams
 	sessions []db.Session
 	revokes  []string
@@ -149,7 +150,7 @@ type fakeAuthQueries struct {
 
 func newFakeAuthQueries() *fakeAuthQueries {
 	return &fakeAuthQueries{
-		throttle:  map[string]db.AuthThrottle{},
+		throttle:  authntest.NewThrottleStore(),
 		nextRecID: 1,
 		accounts:  map[int32]db.Account{},
 	}
@@ -261,47 +262,24 @@ func (f *fakeAuthQueries) DeleteAllRecoveryCodesByAccount(_ context.Context, acc
 	return nil
 }
 
-func (f *fakeAuthQueries) throttleKey(accountID int32, factor string) string {
-	return fmt.Sprintf("%d:%s", accountID, factor)
+func (f *fakeAuthQueries) GetAuthThrottle(ctx context.Context, arg db.GetAuthThrottleParams) (db.AuthThrottle, error) {
+	return f.throttle.GetAuthThrottle(ctx, arg)
 }
 
-func (f *fakeAuthQueries) GetAuthThrottle(_ context.Context, arg db.GetAuthThrottleParams) (db.AuthThrottle, error) {
-	row, ok := f.throttle[f.throttleKey(arg.AccountID, arg.Factor)]
-	if !ok {
-		return db.AuthThrottle{}, pgx.ErrNoRows
-	}
-	return row, nil
+func (f *fakeAuthQueries) ReserveAuthAttempt(ctx context.Context, arg db.ReserveAuthAttemptParams) (db.ReserveAuthAttemptRow, error) {
+	return f.throttle.ReserveAuthAttempt(ctx, arg)
 }
 
-func (f *fakeAuthQueries) BumpAuthThrottle(_ context.Context, arg db.BumpAuthThrottleParams) (db.BumpAuthThrottleRow, error) {
-	key := f.throttleKey(arg.AccountID, arg.Factor)
-	now := time.Now()
-	cur, ok := f.throttle[key]
-	if !ok {
-		cur = db.AuthThrottle{
-			AccountID:   arg.AccountID,
-			Factor:      arg.Factor,
-			WindowStart: pgtype.Timestamptz{Time: now, Valid: true},
-		}
-	}
-	cur.FailedAttempts++
-	idx := int(cur.FailedAttempts) - 1
-	if idx >= len(arg.ScheduleMicros) {
-		idx = len(arg.ScheduleMicros) - 1
-	}
-	if idx < 0 || arg.ScheduleMicros[idx] <= 0 {
-		cur.LockedUntil = pgtype.Timestamptz{Valid: false}
-	} else {
-		d := time.Duration(arg.ScheduleMicros[idx]) * time.Microsecond
-		cur.LockedUntil = pgtype.Timestamptz{Time: now.Add(d), Valid: true}
-	}
-	f.throttle[key] = cur
-	return db.BumpAuthThrottleRow{FailedAttempts: cur.FailedAttempts, LockedUntil: cur.LockedUntil}, nil
+func (f *fakeAuthQueries) ReleaseAuthAttempt(ctx context.Context, arg db.ReleaseAuthAttemptParams) error {
+	return f.throttle.ReleaseAuthAttempt(ctx, arg)
 }
 
-func (f *fakeAuthQueries) ResetAuthThrottle(_ context.Context, arg db.ResetAuthThrottleParams) error {
-	delete(f.throttle, f.throttleKey(arg.AccountID, arg.Factor))
-	return nil
+func (f *fakeAuthQueries) ResetAuthThrottle(ctx context.Context, arg db.ResetAuthThrottleParams) error {
+	return f.throttle.ResetAuthThrottle(ctx, arg)
+}
+
+func (f *fakeAuthQueries) IsTrustedBrowser(ctx context.Context, arg db.IsTrustedBrowserParams) (bool, error) {
+	return f.throttle.IsTrustedBrowser(ctx, arg)
 }
 
 func (f *fakeAuthQueries) InsertCredentialEvent(_ context.Context, arg db.InsertCredentialEventParams) error {
@@ -311,13 +289,23 @@ func (f *fakeAuthQueries) InsertCredentialEvent(_ context.Context, arg db.Insert
 
 func (f *fakeAuthQueries) InsertSession(_ context.Context, arg db.InsertSessionParams) (db.Session, error) {
 	row := db.Session{
-		ID:        arg.ID,
-		AccountID: arg.AccountID,
-		AuthTime:  arg.AuthTime,
-		Amr:       arg.Amr,
+		ID:            arg.ID,
+		AccountID:     arg.AccountID,
+		AuthTime:      arg.AuthTime,
+		Amr:           arg.Amr,
+		UpstreamIdpID: arg.UpstreamIdpID,
 	}
 	f.sessions = append(f.sessions, row)
 	return row, nil
+}
+
+func (f *fakeAuthQueries) GetSession(_ context.Context, id string) (db.Session, error) {
+	for _, row := range f.sessions {
+		if row.ID == id {
+			return row, nil
+		}
+	}
+	return db.Session{}, pgx.ErrNoRows
 }
 
 func (f *fakeAuthQueries) RevokeSession(_ context.Context, id string) error {
@@ -1075,7 +1063,7 @@ func TestRecoveryCodeVerify_ConsumeInfrastructureFailureDoesNotCountAsBadCredent
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500: %s", w.Code, w.Body.String())
 	}
-	if _, ok := f.throttle[f.throttleKey(42, "recovery_code")]; ok {
+	if row, ok := f.throttle.Row(42, "recovery_code"); ok && row.FailedAttempts != 0 {
 		t.Fatal("infrastructure failure incremented recovery-code throttle")
 	}
 	for _, event := range f.events {

@@ -35,6 +35,7 @@ import (
 
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/authn"
+	"prohibitorum/pkg/authn/authntest"
 	"prohibitorum/pkg/clientip"
 	"prohibitorum/pkg/configx"
 	"prohibitorum/pkg/credential/password"
@@ -62,7 +63,7 @@ type fakeSudoQueries struct {
 	fedCount int64
 
 	nextRecID int32
-	throttle  map[string]db.AuthThrottle
+	throttle  *authntest.ThrottleStore
 	events    []db.InsertCredentialEventParams
 	sessions  []db.Session
 	// accountByUsername backs handlePasswordBeginHTTP's username lookup in
@@ -72,7 +73,7 @@ type fakeSudoQueries struct {
 
 func newFakeSudoQueries() *fakeSudoQueries {
 	return &fakeSudoQueries{
-		throttle:  map[string]db.AuthThrottle{},
+		throttle:  authntest.NewThrottleStore(),
 		nextRecID: 1,
 	}
 }
@@ -229,47 +230,24 @@ func (f *fakeSudoQueries) DeleteAllRecoveryCodesByAccount(_ context.Context, acc
 	return nil
 }
 
-func (f *fakeSudoQueries) throttleKey(accountID int32, factor string) string {
-	return fmt.Sprintf("%d:%s", accountID, factor)
+func (f *fakeSudoQueries) GetAuthThrottle(ctx context.Context, arg db.GetAuthThrottleParams) (db.AuthThrottle, error) {
+	return f.throttle.GetAuthThrottle(ctx, arg)
 }
 
-func (f *fakeSudoQueries) GetAuthThrottle(_ context.Context, arg db.GetAuthThrottleParams) (db.AuthThrottle, error) {
-	row, ok := f.throttle[f.throttleKey(arg.AccountID, arg.Factor)]
-	if !ok {
-		return db.AuthThrottle{}, pgx.ErrNoRows
-	}
-	return row, nil
+func (f *fakeSudoQueries) ReserveAuthAttempt(ctx context.Context, arg db.ReserveAuthAttemptParams) (db.ReserveAuthAttemptRow, error) {
+	return f.throttle.ReserveAuthAttempt(ctx, arg)
 }
 
-func (f *fakeSudoQueries) BumpAuthThrottle(_ context.Context, arg db.BumpAuthThrottleParams) (db.BumpAuthThrottleRow, error) {
-	key := f.throttleKey(arg.AccountID, arg.Factor)
-	now := time.Now()
-	cur, ok := f.throttle[key]
-	if !ok {
-		cur = db.AuthThrottle{
-			AccountID:   arg.AccountID,
-			Factor:      arg.Factor,
-			WindowStart: pgtype.Timestamptz{Time: now, Valid: true},
-		}
-	}
-	cur.FailedAttempts++
-	idx := int(cur.FailedAttempts) - 1
-	if idx >= len(arg.ScheduleMicros) {
-		idx = len(arg.ScheduleMicros) - 1
-	}
-	if idx < 0 || arg.ScheduleMicros[idx] <= 0 {
-		cur.LockedUntil = pgtype.Timestamptz{Valid: false}
-	} else {
-		d := time.Duration(arg.ScheduleMicros[idx]) * time.Microsecond
-		cur.LockedUntil = pgtype.Timestamptz{Time: now.Add(d), Valid: true}
-	}
-	f.throttle[key] = cur
-	return db.BumpAuthThrottleRow{FailedAttempts: cur.FailedAttempts, LockedUntil: cur.LockedUntil}, nil
+func (f *fakeSudoQueries) ReleaseAuthAttempt(ctx context.Context, arg db.ReleaseAuthAttemptParams) error {
+	return f.throttle.ReleaseAuthAttempt(ctx, arg)
 }
 
-func (f *fakeSudoQueries) ResetAuthThrottle(_ context.Context, arg db.ResetAuthThrottleParams) error {
-	delete(f.throttle, f.throttleKey(arg.AccountID, arg.Factor))
-	return nil
+func (f *fakeSudoQueries) ResetAuthThrottle(ctx context.Context, arg db.ResetAuthThrottleParams) error {
+	return f.throttle.ResetAuthThrottle(ctx, arg)
+}
+
+func (f *fakeSudoQueries) IsTrustedBrowser(ctx context.Context, arg db.IsTrustedBrowserParams) (bool, error) {
+	return f.throttle.IsTrustedBrowser(ctx, arg)
 }
 
 func (f *fakeSudoQueries) InsertCredentialEvent(_ context.Context, arg db.InsertCredentialEventParams) error {
@@ -779,7 +757,7 @@ func TestSudoComplete_PasswordTOTPWrongPassword(t *testing.T) {
 		t.Error("SudoUntil should not be stamped on failure")
 	}
 	// TOTP throttle must be clean — password failure short-circuits TOTP.
-	if _, ok := f.throttle["42:totp"]; ok {
+	if _, ok := f.throttle.Row(42, "totp"); ok {
 		t.Error("totp throttle should not be touched when password fails")
 	}
 }

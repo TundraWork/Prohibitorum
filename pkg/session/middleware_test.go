@@ -118,3 +118,38 @@ type fakeAccountQuerier struct {
 func (fakeAccountQuerier) GetAccountByID(context.Context, int32) (db.Account, error) {
 	return db.Account{ID: 42, Username: "alice"}, nil
 }
+
+// TestAuthCookiesAreHostOnlyInSecureDeployments: every cookie that binds
+// sign-in state to the browser is __Host- prefixed in a secure deployment
+// (Secure, Path=/, no Domain), so a sibling subdomain or a plain-HTTP network
+// attacker cannot plant one the server would read (PHB-219). A development
+// deployment keeps the bare names.
+func TestAuthCookiesAreHostOnlyInSecureDeployments(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	build := func(cfg *configx.Config) map[string]*http.Cookie {
+		return map[string]*http.Cookie{
+			"fed state":         FedStateCookie(cfg, r, "v"),
+			"ceremony":          CeremonyCookie(cfg, r, CeremonyCookieName, "v"),
+			"conditional":       CeremonyCookie(cfg, r, ConditionalCeremonyCookieName, "v"),
+			"handoff":           HandoffCookie(cfg, "v"),
+			"pairing":           PairingCookie(cfg, "v", time.Minute),
+			"cleared fed state": ClearedFedStateCookie(cfg, r),
+			"cleared ceremony":  ClearedCeremonyCookie(cfg, r, CeremonyCookieName),
+			"cleared handoff":   ClearedHandoffCookie(cfg),
+			"cleared pairing":   ClearedPairingCookie(cfg),
+		}
+	}
+	for name, c := range build(secureCfg()) {
+		if !strings.HasPrefix(c.Name, "__Host-") || !c.Secure || c.Path != "/" || c.Domain != "" || !c.HttpOnly {
+			t.Errorf("secure %s cookie = %+v, want a __Host- HttpOnly cookie", name, c)
+		}
+	}
+	for name, c := range build(devCfg()) {
+		if strings.HasPrefix(c.Name, "__Host-") || c.Secure {
+			t.Errorf("dev %s cookie = %+v, want the bare name without Secure", name, c)
+		}
+	}
+	if got := CookieNameFor(secureCfg(), FedStateCookieName); got != "__Host-prohibitorum_fed_state" {
+		t.Errorf("CookieNameFor(fed state) = %q", got)
+	}
+}

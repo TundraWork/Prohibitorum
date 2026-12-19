@@ -47,6 +47,8 @@ function serve(
     [`GET ${base}/accounts/${account.id}/credentials`]: page,
     [`GET ${base}/accounts/${account.id}/sessions`]: page,
     [`GET ${base}/accounts/${account.id}/tokens`]: page,
+    [`GET ${base}/accounts/${account.id}/sign-in-locks`]: () =>
+      Response.json({ items: [] }),
     [`GET ${base}/me/sudo/methods`]: () =>
       Response.json({ methods: ["password_totp"], fresh: true }),
     ...extra,
@@ -279,6 +281,8 @@ describe("the access lists", () => {
       [`GET ${base}/accounts/${account.id}/sessions`]: () =>
         apiError("server_error", 500),
       [`GET ${base}/accounts/${account.id}/tokens`]: page,
+      [`GET ${base}/accounts/${account.id}/sign-in-locks`]: () =>
+        Response.json({ items: [] }),
     });
     renderApp(`/admin/users/${account.id}`, queryClient);
 
@@ -302,7 +306,7 @@ describe("the access lists", () => {
     expect(screen.getByText("No linked identities")).toBeVisible();
   });
 
-  it("are five sections between the profile and the registration link", async () => {
+  it("are six sections between the profile and the registration link", async () => {
     await openAccount(accountFixture());
     const headings = screen
       .getAllByRole("heading", { level: 2 })
@@ -314,8 +318,71 @@ describe("the access lists", () => {
       "Passkeys",
       "Active sessions",
       "Access tokens",
+      "Sign-in locks",
       "Registration link",
       "Disable or delete",
     ]);
+  });
+});
+
+describe("the sign-in locks", () => {
+  it("say there is none when nothing is locked", async () => {
+    await openAccount(accountFixture());
+    expect(
+      await screen.findByText("No sign-in method is locked"),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Unlock sign-in" })).toBeNull();
+  });
+
+  it("list each lock and unlock them all after an identity check", async () => {
+    const user = userEvent.setup();
+    const account = accountFixture();
+    let locked = true;
+    const api = serve(account, {
+      [`GET ${base}/accounts/${account.id}/sign-in-locks`]: () =>
+        Response.json({
+          items: locked
+            ? [
+                {
+                  factor: "password",
+                  lockedUntil: "2030-01-01T10:15:00Z",
+                  failedAttempts: 13,
+                  knownBrowser: false,
+                },
+              ]
+            : [],
+        }),
+      [`POST ${base}/accounts/sign-in-locks/clear`]: () => {
+        locked = false;
+        return new Response(null, { status: 204 });
+      },
+    });
+    renderApp(`/admin/users/${account.id}`, queryClient);
+    const section = (
+      await screen.findByRole("heading", { level: 2, name: "Sign-in locks" })
+    ).closest("section") as HTMLElement;
+    expect(await within(section).findByText("Password")).toBeVisible();
+    expect(within(section).getByText("Failed attempts: 13")).toBeVisible();
+    expect(
+      within(section).getByText(
+        "On browsers this account has not signed in on",
+      ),
+    ).toBeVisible();
+
+    await user.click(
+      within(section).getByRole("button", { name: "Unlock sign-in" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        api.sent("POST", `${base}/accounts/sign-in-locks/clear`),
+      ).toHaveLength(1),
+    );
+    expect(
+      api.sent("POST", `${base}/accounts/sign-in-locks/clear`)[0]?.body,
+    ).toEqual({ id: account.id });
+    expect(
+      await within(section).findByText("No sign-in method is locked"),
+    ).toBeVisible();
   });
 });

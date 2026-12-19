@@ -77,6 +77,8 @@ var sudoGatedRoutes = []sudoRoute{
 	// the handler; see handle_account_test.go.
 	{method: "POST", path: "/api/prohibitorum/accounts/delete", body: `{"id":1}`},
 	{method: "POST", path: "/api/prohibitorum/accounts/reissue-enrollment", body: `{"id":1}`},
+	// Lifting sign-in locks re-opens guessing against the account (PHB-245).
+	{method: "POST", path: "/api/prohibitorum/accounts/sign-in-locks/clear", body: `{"id":1}`},
 }
 
 // droppedSudoRoutes lists every admin write that is outside the sudo tier

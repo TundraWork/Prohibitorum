@@ -43,6 +43,7 @@ import (
 	"prohibitorum/pkg/authn"
 	"prohibitorum/pkg/credential/password"
 	"prohibitorum/pkg/credential/totp"
+	"prohibitorum/pkg/kv"
 	sessstore "prohibitorum/pkg/session"
 )
 
@@ -55,7 +56,9 @@ type partialSession struct {
 	Remember bool `json:"remember,omitempty"`
 }
 
-func partialSessionKey(token string) string { return "partial_session:" + token }
+// partialSessionKey stores a partial session under the digest of its token
+// (kv.TokenKey), never the token itself.
+func partialSessionKey(token string) string { return kv.TokenKey("partial_session:", token) }
 
 // writePasswordBeginFailure answers a failed /auth/password/begin. hashErr is
 // the error of the argon2id run the failure branch made (the dummy, or Verify's
@@ -141,9 +144,8 @@ func (s *Server) handlePasswordBeginHTTP(w http.ResponseWriter, r *http.Request)
 		}
 		// password.ErrPasswordIncorrect already ran argon2id in Verify, so
 		// no dummy burn needed; password.ErrBusy means Verify's hash found
-		// no slot. Any other *authn.AuthError (rate_limited from
-		// CheckLocked's row scan error path, etc.) — no extra burn; fall
-		// through to bad_credentials.
+		// no slot. Any other error — no extra burn; fall through to
+		// bad_credentials.
 		writePasswordBeginFailure(w, hashErr)
 		return
 	}
@@ -264,7 +266,7 @@ func (s *Server) handleRecoveryCodeVerifyHTTP(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	matchedRecovery, err := s.totpStore.MatchRecoveryCode(r.Context(), acct.ID, body.Code)
+	matchedRecovery, attempt, err := s.totpStore.MatchRecoveryCode(r.Context(), acct.ID, body.Code)
 	if err != nil {
 		if ae := authn.AsAuthError(err); ae != nil {
 			writeAuthErr(w, ae)
@@ -273,6 +275,14 @@ func (s *Server) handleRecoveryCodeVerifyHTTP(w http.ResponseWriter, r *http.Req
 		writeAuthErr(w, authn.ErrBadCredentials())
 		return
 	}
+	// The code matched. Until its use commits, any exit that is not a lost
+	// race gives the charge back: the code itself was right.
+	settled := false
+	defer func() {
+		if !settled {
+			attempt.NotChecked(r.Context())
+		}
+	}()
 	var matchedStep int64
 	if body.ResetAuthenticator {
 		var ok bool
@@ -302,7 +312,8 @@ func (s *Server) handleRecoveryCodeVerifyHTTP(w http.ResponseWriter, r *http.Req
 	}
 	if err := s.totpStore.ConsumeRecoveryCodeForTx(r.Context(), qtx, matchedRecovery.ID, "", s.clientIP.IP(r)); err != nil {
 		if errors.Is(err, totp.ErrRecoveryCodeInvalid) {
-			s.totpStore.RecordRecoveryCodeFailure(r.Context(), acct.ID)
+			settled = true
+			s.totpStore.RecordRecoveryCodeFailure(r.Context(), acct.ID, attempt)
 			writeAuthErr(w, authn.ErrBadCredentials())
 			return
 		}
@@ -323,7 +334,8 @@ func (s *Server) handleRecoveryCodeVerifyHTTP(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	s.totpStore.RecordRecoveryCodeUse(r.Context(), acct.ID)
+	settled = true
+	s.totpStore.RecordRecoveryCodeUse(r.Context(), acct.ID, attempt)
 	if body.ResetAuthenticator {
 		audit.RecordOrLog(r.Context(), s.Audit, audit.Record{AccountID: &acct.ID, Factor: audit.FactorTOTP, Event: audit.EventRevoke, Detail: map[string]any{"reason": "recovery"}})
 		for range oldRecovery {

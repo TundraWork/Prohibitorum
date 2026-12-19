@@ -1,22 +1,18 @@
-package authn
+package authn_test
 
 import (
 	"context"
-	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
-
 	"prohibitorum/pkg/audit"
-	"prohibitorum/pkg/db"
+	"prohibitorum/pkg/authn"
+	"prohibitorum/pkg/authn/authntest"
 )
 
-// recordingAudit captures audit emissions for assertion. The throttle is the
-// only emitter inside pkg/authn that this package's tests need to observe;
-// other packages use pkg/audit's writer directly.
+// recordingAudit captures audit emissions for assertion.
 type recordingAudit struct {
 	mu      sync.Mutex
 	records []audit.Record
@@ -32,385 +28,218 @@ func (r *recordingAudit) Record(_ context.Context, rec audit.Record) error {
 func (r *recordingAudit) snapshot() []audit.Record {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make([]audit.Record, len(r.records))
-	copy(out, r.records)
-	return out
+	return append([]audit.Record(nil), r.records...)
 }
 
-// fakeThrottleQueries is an in-memory ThrottleQueries used by these tests.
-// Keys are "<accountID>:<factor>". Mirrors the sqlc UPSERT semantics: a
-// missing row reports pgx.ErrNoRows from GetAuthThrottle and replaces a row
-// on UpsertAuthThrottle, regardless of prior state.
-// fakeThrottleQueries models the production SQL atomically: BumpAuthThrottle
-// reads, increments, computes the lockout from the just-incremented count,
-// and writes back under a single mutex. The mutex is the in-memory analogue
-// of Postgres's row-level lock on the UPSERT; without it the K-way race test
-// would be undefined behaviour rather than a regression check.
-type fakeThrottleQueries struct {
-	mu        sync.Mutex
-	rows      map[string]db.AuthThrottle
-	clock     func() time.Time
-	bumpCalls int
+// clock is a movable time shared by the throttle and the store, standing in
+// for Postgres now().
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
 }
 
-func newFakeThrottleQueries() *fakeThrottleQueries {
-	return &fakeThrottleQueries{rows: map[string]db.AuthThrottle{}, clock: time.Now}
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
 }
 
-func (f *fakeThrottleQueries) key(accountID int32, factor string) string {
-	return string(rune(accountID)) + ":" + factor
+func (c *clock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
 }
 
-func (f *fakeThrottleQueries) GetAuthThrottle(_ context.Context, arg db.GetAuthThrottleParams) (db.AuthThrottle, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	row, ok := f.rows[f.key(arg.AccountID, arg.Factor)]
-	if !ok {
-		return db.AuthThrottle{}, pgx.ErrNoRows
-	}
-	return row, nil
+var ladder = []time.Duration{0, 0, time.Second, time.Minute}
+
+func newThrottle(t *testing.T, w audit.Writer) (*authn.Throttle, *authntest.ThrottleStore, *clock) {
+	t.Helper()
+	c := &clock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+	store := authntest.NewThrottleStore()
+	store.SetClock(c.now)
+	th := authn.NewThrottle(store, ladder, w)
+	authn.SetThrottleClockForTest(th, c.now)
+	return th, store, c
 }
 
-func (f *fakeThrottleQueries) BumpAuthThrottle(_ context.Context, arg db.BumpAuthThrottleParams) (db.BumpAuthThrottleRow, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.bumpCalls++
-	now := f.clock()
-	key := f.key(arg.AccountID, arg.Factor)
-	cur, ok := f.rows[key]
-	if !ok {
-		cur = db.AuthThrottle{
-			AccountID:   arg.AccountID,
-			Factor:      arg.Factor,
-			WindowStart: pgtype.Timestamptz{Time: now, Valid: true},
-		}
-	}
-	cur.FailedAttempts++
-	idx := int(cur.FailedAttempts) - 1
-	if idx >= len(arg.ScheduleMicros) {
-		idx = len(arg.ScheduleMicros) - 1
-	}
-	if idx < 0 || arg.ScheduleMicros[idx] <= 0 {
-		cur.LockedUntil = pgtype.Timestamptz{Valid: false}
-	} else {
-		d := time.Duration(arg.ScheduleMicros[idx]) * time.Microsecond
-		cur.LockedUntil = pgtype.Timestamptz{Time: now.Add(d), Valid: true}
-	}
-	f.rows[key] = cur
-	return db.BumpAuthThrottleRow{FailedAttempts: cur.FailedAttempts, LockedUntil: cur.LockedUntil}, nil
-}
-
-func (f *fakeThrottleQueries) ResetAuthThrottle(_ context.Context, arg db.ResetAuthThrottleParams) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.rows, f.key(arg.AccountID, arg.Factor))
-	return nil
-}
-
-// newThrottleAt builds a Throttle whose clock is pinned to t. The same
-// clock is shared with the fake's BumpAuthThrottle so the lockout deadline
-// is computed against the pinned now, matching the production semantics
-// where Postgres now() runs server-side under the same transaction.
-func newThrottleAt(q ThrottleQueries, schedule []time.Duration, t time.Time) *Throttle {
-	th := NewThrottle(q, schedule, nil)
-	th.now = func() time.Time { return t }
-	if f, ok := q.(*fakeThrottleQueries); ok {
-		f.clock = func() time.Time { return t }
-	}
-	return th
-}
-
-func TestThrottle_NoRowMeansUnlocked(t *testing.T) {
-	q := newFakeThrottleQueries()
-	th := NewThrottle(q, []time.Duration{0, 0, time.Second}, nil)
-	retry, err := th.CheckLocked(context.Background(), 42, "password")
-	if err != nil {
-		t.Fatalf("CheckLocked on empty store: want nil err, got %v", err)
-	}
-	if retry != 0 {
-		t.Fatalf("CheckLocked retry: want 0, got %v", retry)
-	}
-}
-
-func TestThrottle_RegisterFailureFollowsSchedule(t *testing.T) {
-	schedule := []time.Duration{0, 0, time.Second, 2 * time.Second, 4 * time.Second}
-	q := newFakeThrottleQueries()
-	now := time.Date(2026, 5, 25, 12, 0, 0, 0, time.UTC)
-	th := newThrottleAt(q, schedule, now)
-	want := []time.Duration{0, 0, time.Second, 2 * time.Second, 4 * time.Second, 4 * time.Second}
-	for i, expected := range want {
-		got, err := th.RegisterFailure(context.Background(), 1, "password")
-		if err != nil {
-			t.Fatalf("attempt %d: RegisterFailure error: %v", i+1, err)
-		}
-		if got != expected {
-			t.Fatalf("attempt %d: lockout want %v, got %v", i+1, expected, got)
-		}
-	}
-	// After 6 failures, row should show failed_attempts=6 and locked_until=now+4s.
-	row, err := q.GetAuthThrottle(context.Background(), db.GetAuthThrottleParams{AccountID: 1, Factor: "password"})
-	if err != nil {
-		t.Fatalf("GetAuthThrottle after 6 failures: %v", err)
-	}
-	if row.FailedAttempts != 6 {
-		t.Fatalf("FailedAttempts: want 6, got %d", row.FailedAttempts)
-	}
-	if !row.LockedUntil.Valid || !row.LockedUntil.Time.Equal(now.Add(4*time.Second)) {
-		t.Fatalf("LockedUntil: want %v, got %+v", now.Add(4*time.Second), row.LockedUntil)
-	}
-}
-
-func TestThrottle_RegisterFailurePreservesWindowStart(t *testing.T) {
-	schedule := []time.Duration{0, 0, time.Second}
-	q := newFakeThrottleQueries()
-	first := time.Date(2026, 5, 25, 12, 0, 0, 0, time.UTC)
-	th := newThrottleAt(q, schedule, first)
-	if _, err := th.RegisterFailure(context.Background(), 1, "password"); err != nil {
-		t.Fatalf("first RegisterFailure: %v", err)
-	}
-	// Advance the clock and fail again; window_start should remain pinned to
-	// the very first failure so window-based audit reasoning stays sound.
-	th.now = func() time.Time { return first.Add(30 * time.Second) }
-	if _, err := th.RegisterFailure(context.Background(), 1, "password"); err != nil {
-		t.Fatalf("second RegisterFailure: %v", err)
-	}
-	row, _ := q.GetAuthThrottle(context.Background(), db.GetAuthThrottleParams{AccountID: 1, Factor: "password"})
-	if !row.WindowStart.Valid || !row.WindowStart.Time.Equal(first) {
-		t.Fatalf("WindowStart: want %v, got %+v", first, row.WindowStart)
-	}
-}
-
-func TestThrottle_ResetClearsRow(t *testing.T) {
-	q := newFakeThrottleQueries()
-	th := NewThrottle(q, []time.Duration{0, 0, time.Second}, nil)
-	if _, err := th.RegisterFailure(context.Background(), 1, "password"); err != nil {
-		t.Fatalf("RegisterFailure: %v", err)
-	}
-	if _, ok := q.rows[q.key(1, "password")]; !ok {
-		t.Fatal("RegisterFailure did not persist a row")
-	}
-	if err := th.Reset(context.Background(), 1, "password"); err != nil {
-		t.Fatalf("Reset: %v", err)
-	}
-	if _, ok := q.rows[q.key(1, "password")]; ok {
-		t.Fatal("Reset did not delete the row")
-	}
-	// Reset on an empty store must be a no-op (the underlying DELETE is
-	// idempotent so the helper should mirror that).
-	if err := th.Reset(context.Background(), 1, "password"); err != nil {
-		t.Fatalf("Reset on absent row: %v", err)
-	}
-}
-
-func TestThrottle_CheckLockedReturnsRetryAfter(t *testing.T) {
-	schedule := []time.Duration{0, 0, 0, 10 * time.Second}
-	q := newFakeThrottleQueries()
-	now := time.Date(2026, 5, 25, 12, 0, 0, 0, time.UTC)
-	th := newThrottleAt(q, schedule, now)
-	// Four failures → index 3 → 10s lockout.
-	for i := 0; i < 4; i++ {
-		if _, err := th.RegisterFailure(context.Background(), 7, "totp"); err != nil {
-			t.Fatalf("RegisterFailure %d: %v", i+1, err)
-		}
-	}
-	// Move the clock forward 3 seconds; we should still be locked for ~7s.
-	th.now = func() time.Time { return now.Add(3 * time.Second) }
-	retry, err := th.CheckLocked(context.Background(), 7, "totp")
-	if err == nil {
-		t.Fatal("CheckLocked during lockout: want error, got nil")
-	}
-	ae := AsAuthError(err)
+func lockedFor(t *testing.T, err error) time.Duration {
+	t.Helper()
+	ae := authn.AsAuthError(err)
 	if ae == nil || ae.Code != "factor_locked" {
-		t.Fatalf("CheckLocked error: want factor_locked AuthError, got %v", err)
+		t.Fatalf("err = %v, want factor_locked", err)
 	}
-	if ae.RetryAfter != 7*time.Second {
-		t.Fatalf("AuthError.RetryAfter: want 7s, got %v", ae.RetryAfter)
+	return ae.RetryAfter
+}
+
+// failures charges n attempts and reports each as failed.
+func failures(t *testing.T, th *authn.Throttle, ctx context.Context, n int) {
+	t.Helper()
+	for i := range n {
+		a, err := th.Begin(ctx, 1, "password")
+		if err != nil {
+			t.Fatalf("attempt %d: %v", i+1, err)
+		}
+		a.Failed(ctx)
 	}
-	if retry != 7*time.Second {
-		t.Fatalf("CheckLocked retry: want 7s, got %v", retry)
+}
+
+// TestThrottle_FollowsTheSchedule: two free attempts, then each failure locks
+// the next attempt for the schedule's step; a locked bucket refuses before
+// any credential is checked and says how long to wait.
+func TestThrottle_FollowsTheSchedule(t *testing.T) {
+	th, _, c := newThrottle(t, nil)
+	ctx := context.Background()
+	failures(t, th, ctx, 3)
+	if wait := lockedFor(t, func() error { _, err := th.Begin(ctx, 1, "password"); return err }()); wait != time.Second {
+		t.Fatalf("wait after 3 failures = %v, want 1s", wait)
 	}
-	// After lockout expires, CheckLocked must return (0, nil) even though
-	// the row is still present.
-	th.now = func() time.Time { return now.Add(time.Hour) }
-	retry, err = th.CheckLocked(context.Background(), 7, "totp")
+	c.advance(time.Second)
+	failures(t, th, ctx, 1)
+	c.advance(59 * time.Second)
+	if _, err := th.Begin(ctx, 1, "password"); err == nil {
+		t.Fatal("4th failure's minute lock did not hold")
+	}
+	c.advance(time.Second)
+	a, err := th.Begin(ctx, 1, "password")
 	if err != nil {
-		t.Fatalf("CheckLocked after lockout: want nil err, got %v", err)
+		t.Fatalf("after the lock: %v", err)
 	}
-	if retry != 0 {
-		t.Fatalf("CheckLocked retry after lockout: want 0, got %v", retry)
-	}
+	a.Succeeded(ctx)
+	failures(t, th, ctx, 2) // a success starts the count over
 }
 
-func TestThrottle_CheckLockedSurfacesUnknownError(t *testing.T) {
-	bad := errors.New("boom")
-	q := &errorThrottleQueries{getErr: bad}
-	th := NewThrottle(q, []time.Duration{time.Second}, nil)
-	_, err := th.CheckLocked(context.Background(), 1, "password")
-	if !errors.Is(err, bad) {
-		t.Fatalf("CheckLocked must propagate non-ErrNoRows errors, got %v", err)
-	}
-}
-
-// errorThrottleQueries lets us assert error propagation without faking the
-// whole row store.
-type errorThrottleQueries struct {
-	getErr error
-}
-
-func (e *errorThrottleQueries) GetAuthThrottle(context.Context, db.GetAuthThrottleParams) (db.AuthThrottle, error) {
-	return db.AuthThrottle{}, e.getErr
-}
-
-func (e *errorThrottleQueries) BumpAuthThrottle(context.Context, db.BumpAuthThrottleParams) (db.BumpAuthThrottleRow, error) {
-	return db.BumpAuthThrottleRow{}, nil
-}
-
-func (e *errorThrottleQueries) ResetAuthThrottle(context.Context, db.ResetAuthThrottleParams) error {
-	return nil
-}
-
-// TestThrottle_RegisterFailureKWayRace exercises the regression that the
-// audit's Race Critical-3 finding called out: K parallel RegisterFailure
-// calls for the same (account, factor) MUST increment by K rather than 1.
-// The pre-bundle read-then-UPSERT lost increments because each racer
-// read the same prior count and last-write-wins clobbered to that count+1.
-// The fake now models the production SQL by holding a mutex across
-// read+increment+write, mirroring Postgres's row-level UPSERT lock.
-func TestThrottle_RegisterFailureKWayRace(t *testing.T) {
-	const K = 10
-	schedule := []time.Duration{0, 0, time.Second, 2 * time.Second, 4 * time.Second}
-	q := newFakeThrottleQueries()
-	now := time.Date(2026, 5, 27, 12, 0, 0, 0, time.UTC)
-	th := newThrottleAt(q, schedule, now)
-
+// TestThrottle_ConcurrentBurstGetsOnlyTheFreeAttempts: a burst arriving at
+// once is charged one by one, so only the schedule's free attempts plus the
+// one that sets the first lock reach the credential check (PHB-201).
+func TestThrottle_ConcurrentBurstGetsOnlyTheFreeAttempts(t *testing.T) {
+	th, _, _ := newThrottle(t, nil)
+	ctx := context.Background()
+	var checked atomic.Int32
 	var wg sync.WaitGroup
-	wg.Add(K)
-	errs := make(chan error, K)
-	for i := 0; i < K; i++ {
+	for range 200 {
+		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := th.RegisterFailure(context.Background(), 42, "password"); err != nil {
-				errs <- err
+			a, err := th.Begin(ctx, 1, "totp")
+			if err != nil {
+				return
 			}
+			checked.Add(1)
+			a.Failed(ctx)
 		}()
 	}
 	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Fatalf("RegisterFailure error: %v", err)
-	}
-
-	row, err := q.GetAuthThrottle(context.Background(), db.GetAuthThrottleParams{AccountID: 42, Factor: "password"})
-	if err != nil {
-		t.Fatalf("GetAuthThrottle: %v", err)
-	}
-	if row.FailedAttempts != int32(K) {
-		t.Fatalf("FailedAttempts after %d racing failures: want %d, got %d", K, K, row.FailedAttempts)
+	if got := checked.Load(); got != 3 {
+		t.Fatalf("credential checks in the burst = %d, want 3", got)
 	}
 }
 
-// Sanity: pgtype.Timestamptz zero value is correctly invalid.
-func TestThrottle_NullLockedUntilIsUnlocked(t *testing.T) {
-	q := newFakeThrottleQueries()
-	q.rows[q.key(1, "password")] = db.AuthThrottle{
-		AccountID:      1,
-		Factor:         "password",
-		FailedAttempts: 1,
-		WindowStart:    pgtype.Timestamptz{Time: time.Now(), Valid: true},
-		LockedUntil:    pgtype.Timestamptz{Valid: false},
-	}
-	th := NewThrottle(q, []time.Duration{0, time.Second}, nil)
-	retry, err := th.CheckLocked(context.Background(), 1, "password")
-	if err != nil {
-		t.Fatalf("CheckLocked with null locked_until: %v", err)
-	}
-	if retry != 0 {
-		t.Fatalf("retry: want 0, got %v", retry)
-	}
-}
-
-// TestThrottle_FactorLockedEmittedOnTransition verifies the Bundle-3 Low-1
-// fix: a factor_locked audit event MUST be emitted exactly once on the
-// transition from unlocked → locked, and MUST NOT re-fire on subsequent
-// failures while the row remains locked.
-func TestThrottle_FactorLockedEmittedOnTransition(t *testing.T) {
-	// Schedule: first two failures free, third locks for 1s.
-	schedule := []time.Duration{0, 0, time.Second}
-	q := newFakeThrottleQueries()
-	rec := &recordingAudit{}
-	now := time.Date(2026, 5, 28, 12, 0, 0, 0, time.UTC)
-	th := newThrottleAt(q, schedule, now)
-	th.audit = rec
-
-	// Failures 1 and 2: no lockout, no event.
-	for i := 0; i < 2; i++ {
-		if _, err := th.RegisterFailure(context.Background(), 1, "password"); err != nil {
-			t.Fatalf("free-attempt RegisterFailure %d: %v", i+1, err)
+// TestThrottle_NotCheckedGivesTheChargeBack: an attempt whose credential was
+// never checked does not count toward the schedule.
+func TestThrottle_NotCheckedGivesTheChargeBack(t *testing.T) {
+	th, store, _ := newThrottle(t, nil)
+	ctx := context.Background()
+	for range 5 {
+		a, err := th.Begin(ctx, 1, "password")
+		if err != nil {
+			t.Fatal(err)
 		}
+		a.NotChecked(ctx)
 	}
-	if got := rec.snapshot(); len(got) != 0 {
-		t.Fatalf("expected no audit events before lockout, got %d: %+v", len(got), got)
+	if row, _ := store.Row(1, "password"); row.FailedAttempts != 0 {
+		t.Fatalf("count after unchecked attempts = %d, want 0", row.FailedAttempts)
+	}
+}
+
+// TestThrottle_QuietPeriodStartsOver: a count that saw no attempt for the
+// quiet period starts over at the free attempts.
+func TestThrottle_QuietPeriodStartsOver(t *testing.T) {
+	th, store, c := newThrottle(t, nil)
+	th.WithQuietPeriod(time.Hour)
+	ctx := context.Background()
+	failures(t, th, ctx, 3)
+	c.advance(time.Hour + time.Second)
+	failures(t, th, ctx, 1)
+	if row, _ := store.Row(1, "password"); row.FailedAttempts != 1 || row.LockedUntil.Valid {
+		t.Fatalf("after the quiet period: %+v, want a fresh count of 1", row)
+	}
+}
+
+// TestThrottle_SignedInBrowserKeepsItsOwnCount: failures from browsers that
+// never signed in to the account lock only them; a browser the account signed
+// in on still gets its attempts, and its own failures lock only itself
+// (PHB-245).
+func TestThrottle_SignedInBrowserKeepsItsOwnCount(t *testing.T) {
+	th, store, _ := newThrottle(t, nil)
+	store.Trust(1, "owner-browser")
+	stranger := authn.WithBrowserKey(context.Background(), "stranger-browser")
+	owner := authn.WithBrowserKey(context.Background(), "owner-browser")
+
+	failures(t, th, stranger, 3)
+	if _, err := th.Begin(context.Background(), 1, "password"); err == nil {
+		t.Fatal("a browser without the cookie escaped the shared lock")
+	}
+	a, err := th.Begin(owner, 1, "password")
+	if err != nil {
+		t.Fatalf("the owner's browser is locked out by others' failures: %v", err)
+	}
+	a.Succeeded(owner)
+	if _, ok := store.Row(1, "password"); !ok {
+		t.Fatal("the owner's success cleared the shared count")
 	}
 
-	// Failure 3: lockout transition — exactly one event.
-	if _, err := th.RegisterFailure(context.Background(), 1, "password"); err != nil {
-		t.Fatalf("locking RegisterFailure: %v", err)
+	failures(t, th, owner, 3)
+	if _, err := th.Begin(owner, 1, "password"); err == nil {
+		t.Fatal("the owner's browser has no limit of its own")
 	}
+	if _, ok := store.BucketRow(1, "password", "owner-browser"); !ok {
+		t.Fatal("the owner's failures were not counted on its own bucket")
+	}
+}
+
+// TestThrottle_FailedRecordsTheLock: the failure that leaves the bucket locked
+// records factor_locked once; failures inside the free attempts record none.
+func TestThrottle_FailedRecordsTheLock(t *testing.T) {
+	rec := &recordingAudit{}
+	th, _, c := newThrottle(t, rec)
+	ctx := context.Background()
+	failures(t, th, ctx, 2)
+	if n := len(rec.snapshot()); n != 0 {
+		t.Fatalf("events inside the free attempts = %d", n)
+	}
+	failures(t, th, ctx, 1)
+	c.advance(time.Second)
+	failures(t, th, ctx, 1)
 	got := rec.snapshot()
-	if len(got) != 1 {
-		t.Fatalf("expected 1 factor_locked event on transition, got %d: %+v", len(got), got)
+	if len(got) != 2 || got[0].Event != audit.EventFactorLocked || got[0].Factor != audit.FactorPassword {
+		t.Fatalf("events = %+v, want two factor_locked", got)
 	}
-	if got[0].Event != audit.EventFactorLocked {
-		t.Fatalf("event: want %q, got %q", audit.EventFactorLocked, got[0].Event)
-	}
-	if got[0].Factor != audit.FactorPassword {
-		t.Fatalf("factor: want %q, got %q", audit.FactorPassword, got[0].Factor)
-	}
-	if got[0].AccountID == nil || *got[0].AccountID != 1 {
-		t.Fatalf("account_id: want 1, got %v", got[0].AccountID)
-	}
-	if got[0].Detail["failed_attempts"] == nil {
-		t.Fatalf("detail.failed_attempts missing: %+v", got[0].Detail)
-	}
-
-	// Failure 4: still inside the active lockout window, must NOT re-emit.
-	if _, err := th.RegisterFailure(context.Background(), 1, "password"); err != nil {
-		t.Fatalf("post-lockout RegisterFailure: %v", err)
-	}
-	if got := rec.snapshot(); len(got) != 1 {
-		t.Fatalf("expected exactly 1 factor_locked event after re-failure inside lockout, got %d", len(got))
+	if got[0].Detail["failed_attempts"] != int32(3) || got[0].Detail["trusted_browser"] != false {
+		t.Fatalf("detail = %+v", got[0].Detail)
 	}
 }
 
-// TestThrottle_FactorLockedReEmittedAfterExpiry verifies that once a lockout
-// expires and the user trips back into a new lockout, a fresh factor_locked
-// event fires — the transition signal MUST work across lockout cycles.
-func TestThrottle_FactorLockedReEmittedAfterExpiry(t *testing.T) {
-	schedule := []time.Duration{0, 0, time.Second}
-	q := newFakeThrottleQueries()
-	rec := &recordingAudit{}
-	now := time.Date(2026, 5, 28, 12, 0, 0, 0, time.UTC)
-	th := newThrottleAt(q, schedule, now)
-	th.audit = rec
-
-	// Drive into lockout (3 failures → 1s lockout).
-	for i := 0; i < 3; i++ {
-		if _, err := th.RegisterFailure(context.Background(), 1, "password"); err != nil {
-			t.Fatalf("RegisterFailure %d: %v", i+1, err)
-		}
+// TestThrottle_NotCheckedLeavesNoLockBehind: an unchecked attempt that would
+// have set a lock (a correct credential refused for another reason, or no
+// hash slot) leaves the bucket as it was, so the owner is not locked out by
+// it.
+func TestThrottle_NotCheckedLeavesNoLockBehind(t *testing.T) {
+	th, store, _ := newThrottle(t, nil)
+	ctx := context.Background()
+	failures(t, th, ctx, 2)
+	a, err := th.Begin(ctx, 1, "password")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := rec.snapshot(); len(got) != 1 {
-		t.Fatalf("first lockout: want 1 event, got %d", len(got))
+	if row, _ := store.Row(1, "password"); !row.LockedUntil.Valid {
+		t.Fatal("the third charge set no lock; the test needs one")
 	}
-
-	// Advance the clock past the lockout window. Next failure should re-emit.
-	later := now.Add(time.Hour)
-	th.now = func() time.Time { return later }
-	q.clock = func() time.Time { return later }
-	if _, err := th.RegisterFailure(context.Background(), 1, "password"); err != nil {
-		t.Fatalf("post-expiry RegisterFailure: %v", err)
+	a.NotChecked(ctx)
+	row, _ := store.Row(1, "password")
+	if row.FailedAttempts != 2 || row.LockedUntil.Valid {
+		t.Fatalf("after giving the charge back: %+v, want 2 attempts and no lock", row)
 	}
-	if got := rec.snapshot(); len(got) != 2 {
-		t.Fatalf("post-expiry: want 2 events total, got %d: %+v", len(got), got)
+	if _, err := th.Begin(ctx, 1, "password"); err != nil {
+		t.Fatalf("locked by an unchecked attempt: %v", err)
 	}
 }

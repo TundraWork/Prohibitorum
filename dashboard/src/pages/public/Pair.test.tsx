@@ -47,7 +47,6 @@ function pairing(overrides: Partial<PairingStart> = {}): PairingStart {
   started += 1;
   const code = started === 1 ? "K7QM4XTB" : "HN3PWR8C";
   return {
-    pairingId: `pairing-${started}`,
     code,
     displayCode: `${code.slice(0, 4)}-${code.slice(4)}`,
     expiresAt: new Date(Date.now() + 4 * 60_000 + 32_000).toISOString(),
@@ -93,9 +92,9 @@ function pairApi({
 }
 
 /** Lands the next status read the way the poll would. */
-function poll(id = "pairing-1") {
+function poll(code = "K7QM4XTB") {
   return queryClient.refetchQueries({
-    queryKey: pairingStatusQueryOptions(id).queryKey,
+    queryKey: pairingStatusQueryOptions(code).queryKey,
   });
 }
 
@@ -268,8 +267,12 @@ describe("signing in with another device", () => {
       await screen.findByRole("heading", { name: "This device is signed in" }),
     ).toHaveFocus();
     const [complete] = api.sent("POST", completePath);
-    expect(complete?.body).toEqual({ pairingId: "pairing-1", remember: true });
+    expect(complete?.body).toEqual({ remember: true });
     expect(complete?.url.searchParams.get("return_to")).toBe(target);
+    // The server finds the pairing from the cookie it set; no request names it.
+    for (const read of api.sent("GET", statusPath)) {
+      expect(read.url.search).toBe("");
+    }
     expect(api.sent("POST", completePath)).toHaveLength(1);
   });
 
@@ -291,7 +294,7 @@ describe("signing in with another device", () => {
       await screen.findByRole("heading", { name: "This device is signed in" }),
     ).toHaveFocus();
     const [complete] = api.sent("POST", completePath);
-    expect(complete?.body).toEqual({ pairingId: "pairing-1", remember: false });
+    expect(complete?.body).toEqual({ remember: false });
   });
 
   it("offers to try again when signing in fails, and does not retry by itself", async () => {
@@ -369,7 +372,7 @@ describe("signing in with another device", () => {
     ).toBeVisible();
     const sent = api.sent("POST", completePath);
     expect(sent).toHaveLength(2);
-    expect(sent[1]?.body).toEqual({ pairingId: "pairing-1", remember: true });
+    expect(sent[1]?.body).toEqual({ remember: true });
   });
 
   it("shows the code as expired when the approved pairing is gone by the time it completes", async () => {

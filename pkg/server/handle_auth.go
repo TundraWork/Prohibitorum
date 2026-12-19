@@ -393,7 +393,7 @@ func (s *Server) handleLoginCompleteHTTP(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	cer, err := r.Cookie(mediation.cookieName())
+	cer, err := r.Cookie(sessstore.CookieNameFor(s.config, mediation.cookieName()))
 	if err != nil || cer.Value == "" {
 		writeAuthErr(w, authn.ErrCeremonyMissing())
 		return

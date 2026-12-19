@@ -10,11 +10,17 @@
 // throwaway user handle into the authenticator and break future
 // discoverable login on the new device.
 //
+// The new device is identified by the pairing cookie that begin sets on it
+// (sessstore.PairingCookie): status and complete read the pairing from that
+// cookie and nothing else, so neither the code the approver types nor any
+// value in logs, audit rows, KV or URLs redeems an approval.
+//
 // Endpoints:
 //
-//	POST /auth/devices/pair/begin    — anonymous. New device starts pairing.
-//	GET  /auth/devices/pair/status   — anonymous. New device polls.
-//	POST /auth/devices/pair/complete — anonymous. New device redeems an
+//	POST /auth/devices/pair/begin    — anonymous. New device starts pairing
+//	                                    and receives the pairing cookie.
+//	GET  /auth/devices/pair/status   — pairing cookie. New device polls.
+//	POST /auth/devices/pair/complete — pairing cookie. New device redeems an
 //	                                    approved pairing for a session and a
 //	                                    validated redirect from ?return_to=.
 //	GET  /me/devices/pair/lookup     — authed. Show pairing context before
@@ -24,11 +30,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sirupsen/logrus"
 
 	"prohibitorum/pkg/audit"
@@ -42,7 +51,6 @@ import (
 // ----- POST /auth/devices/pair/begin (anonymous) ---------------------------
 
 type pairBeginResp struct {
-	PairingID   string    `json:"pairingId"`
 	Code        string    `json:"code"`        // raw 8-char
 	DisplayCode string    `json:"displayCode"` // "XXXX-XXXX"
 	ExpiresAt   time.Time `json:"expiresAt"`
@@ -51,31 +59,41 @@ type pairBeginResp struct {
 func (s *Server) handlePairBeginHTTP(w http.ResponseWriter, r *http.Request) {
 	ip := s.clientIP.IP(r)
 	ua := r.UserAgent()
-	p, err := s.pairingStore.New(r.Context(), ua, ip)
+	p, secret, err := s.pairingStore.New(r.Context(), ua, ip)
 	if err != nil {
 		writeAuthErr(w, err)
 		return
 	}
+	http.SetCookie(w, sessstore.PairingCookie(s.config, secret, time.Until(p.ExpiresAt)))
 	logx.WithContext(r.Context()).WithFields(logrus.Fields{
-		"event":      "auth.pairing_begin",
-		"pairing_id": p.ID,
-		"client_ip":  ip,
+		"event":       "auth.pairing_begin",
+		"pairing_ref": p.Ref(),
+		"client_ip":   ip,
 	}).Info("auth")
 	audit.RecordOrLog(r.Context(), s.Audit, audit.Record{
 		Factor: audit.FactorSession,
 		Event:  audit.EventUse,
-		Detail: map[string]any{"reason": "pairing_begin", "pairing_id": p.ID},
+		Detail: map[string]any{"reason": "pairing_begin", "pairing_ref": p.Ref()},
 	})
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(pairBeginResp{
-		PairingID:   p.ID,
 		Code:        p.Code,
 		DisplayCode: pairing.FormatPairingCode(p.Code),
 		ExpiresAt:   p.ExpiresAt,
 	})
 }
 
-// ----- GET /auth/devices/pair/status (anonymous, polled) -------------------
+// pairingFromCookie returns the record ID of the pairing this browser
+// started, or "" when it holds no pairing cookie.
+func (s *Server) pairingFromCookie(r *http.Request) string {
+	c, err := r.Cookie(sessstore.CookieNameFor(s.config, sessstore.PairingCookieName))
+	if err != nil || c.Value == "" {
+		return ""
+	}
+	return pairing.IDForSecret(c.Value)
+}
+
+// ----- GET /auth/devices/pair/status (pairing cookie, polled) --------------
 
 type pairStatusResp struct {
 	Status    string    `json:"status"` // pending | approved | expired (consumed maps to expired)
@@ -83,7 +101,7 @@ type pairStatusResp struct {
 }
 
 func (s *Server) handlePairStatusHTTP(w http.ResponseWriter, r *http.Request) {
-	id := r.URL.Query().Get("id")
+	id := s.pairingFromCookie(r)
 	if id == "" {
 		writeJSON(w, pairStatusResp{Status: "expired"})
 		return
@@ -116,14 +134,14 @@ func (s *Server) handlePairStatusHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ----- POST /auth/devices/pair/complete (anonymous) ------------------------
+// ----- POST /auth/devices/pair/complete (pairing cookie) -------------------
 //
-// Redeems an approved pairing for a session cookie. Returns SessionView so
-// the PC can route to the appropriate landing page. The PC then runs the
-// existing /me/credentials/register flow to add a local passkey.
+// Redeems the approved pairing named by the browser's pairing cookie for a
+// session cookie. Returns SessionView so the PC can route to the appropriate
+// landing page. The PC then runs the existing /me/credentials/register flow
+// to add a local passkey.
 
 type pairCompleteReq struct {
-	PairingID string `json:"pairingId"`
 	// Remember is the pairing page's "keep me signed in" choice; absent
 	// decodes as false.
 	Remember bool `json:"remember"`
@@ -137,7 +155,12 @@ type pairCompleteResp struct {
 
 func (s *Server) handlePairCompleteHTTP(w http.ResponseWriter, r *http.Request) {
 	var body pairCompleteReq
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.PairingID == "" {
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeAuthErr(w, authn.ErrPairingNotFound())
+		return
+	}
+	pairingID := s.pairingFromCookie(r)
+	if pairingID == "" {
 		writeAuthErr(w, authn.ErrPairingNotFound())
 		return
 	}
@@ -152,12 +175,12 @@ func (s *Server) handlePairCompleteHTTP(w http.ResponseWriter, r *http.Request) 
 	// closed without mutation.
 	// A browser with no room for the approved account is refused on a peek,
 	// so the pairing survives for when an account here has signed out.
-	if peek, err := s.pairingStore.GetByID(r.Context(), body.PairingID); err == nil &&
+	if peek, err := s.pairingStore.GetByID(r.Context(), pairingID); err == nil &&
 		peek.Status == pairing.PairingApproved && !s.canSignIn(r, peek.ApprovedFor) {
 		writeAuthErr(w, authn.ErrAccountLimitReached())
 		return
 	}
-	p, err := s.pairingStore.Consume(r.Context(), body.PairingID)
+	p, err := s.pairingStore.Consume(r.Context(), pairingID)
 	if err != nil {
 		writeAuthErr(w, err)
 		return
@@ -184,7 +207,21 @@ func (s *Server) handlePairCompleteHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	ip := s.clientIP.IP(r)
 	returnTo := r.URL.Query().Get("return_to")
-	if _, err := s.issueBrowserSession(w, r, sessstore.AttachParams{AccountID: acct.ID, AMR: []string{"hwk"}, Remember: body.Remember}, returnTo); err != nil {
+	// The session claims exactly how the approving session authenticated:
+	// pairing proves only that session's consent, so it neither adds a method
+	// (amr) nor drops the upstream IdP of a federated approver (PHB-224).
+	// Approve always records a non-empty amr; an approved record without one
+	// is not redeemable.
+	if len(p.ApprovedAMR) == 0 {
+		writeAuthErr(w, authn.ErrPairingState())
+		return
+	}
+	if _, err := s.issueBrowserSession(w, r, sessstore.AttachParams{
+		AccountID:     acct.ID,
+		AMR:           p.ApprovedAMR,
+		UpstreamIDPID: p.ApprovedUpstreamIDPID,
+		Remember:      body.Remember,
+	}, returnTo); err != nil {
 		// Session issuance failed after the pairing was consumed. Do NOT
 		// resurrect the consumed state — that would reopen the race. The
 		// user restarts the pairing flow.
@@ -192,17 +229,18 @@ func (s *Server) handlePairCompleteHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	http.SetCookie(w, sessstore.ClearedPairingCookie(s.config))
 	logx.WithContext(r.Context()).WithFields(logrus.Fields{
-		"event":      "auth.pairing_completed",
-		"account_id": acct.ID,
-		"pairing_id": p.ID,
-		"client_ip":  ip,
+		"event":       "auth.pairing_completed",
+		"account_id":  acct.ID,
+		"pairing_ref": p.Ref(),
+		"client_ip":   ip,
 	}).Info("auth")
 	audit.RecordOrLog(r.Context(), s.Audit, audit.Record{
 		AccountID: &acct.ID,
 		Factor:    audit.FactorSession,
 		Event:     audit.EventSessionStart,
-		Detail:    map[string]any{"via": "pairing"},
+		Detail:    map[string]any{"via": "pairing", "pairing_ref": p.Ref()},
 	})
 
 	result := s.loginResult(r, acct.ID, returnTo)
@@ -220,7 +258,6 @@ func (s *Server) handlePairCompleteHTTP(w http.ResponseWriter, r *http.Request) 
 // verify it matches what's on the other device before approving.
 
 type pairLookupResp struct {
-	PairingID    string    `json:"pairingId"`
 	DisplayCode  string    `json:"displayCode"` // echo so /me UI can compare
 	InitiatorUA  string    `json:"initiatorUa"`
 	InitiatorIP  string    `json:"initiatorIp"`
@@ -257,7 +294,6 @@ func (s *Server) handlePairLookupHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, pairLookupResp{
-		PairingID:    p.ID,
 		DisplayCode:  pairing.FormatPairingCode(p.Code),
 		InitiatorUA:  p.InitiatorUA,
 		InitiatorIP:  p.InitiatorIP,
@@ -284,10 +320,11 @@ func (s *Server) handlePairApproveHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.rateLimit(w, r, "pair_approve:acct:"+strconv.Itoa(int(sess.Account.ID)), 10, time.Minute) {
 		return
 	}
-	// Approving a pairing permanently binds a new credential to the
-	// account, so it's gated by a fresh WebAuthn assertion. A stolen
-	// session cookie alone can't elevate past this — only possession of
-	// the user's authenticator + biometric.
+	// Approving a pairing signs a new device in as this account, so it is
+	// gated by fresh sudo: a recent sign-in or step-up, by passkey or by
+	// password and TOTP. A stolen session cookie alone past that window
+	// can't approve. The new session inherits this session's amr and
+	// upstream IdP, so it never claims more than the approver proved.
 	if s.requireFreshSudo(r.Context(), w, sess) {
 		return
 	}
@@ -301,21 +338,26 @@ func (s *Server) handlePairApproveHTTP(w http.ResponseWriter, r *http.Request) {
 		writeAuthErr(w, err)
 		return
 	}
-	if err := s.pairingStore.Approve(r.Context(), p, sess.Account.ID); err != nil {
+	approval, err := s.pairingApproval(r.Context(), sess)
+	if err != nil {
+		writeAuthErr(w, err)
+		return
+	}
+	if err := s.pairingStore.Approve(r.Context(), p, approval); err != nil {
 		writeAuthErr(w, err)
 		return
 	}
 	logx.WithContext(r.Context()).WithFields(logrus.Fields{
-		"event":      "auth.pairing_approved",
-		"pairing_id": p.ID,
-		"account_id": sess.Account.ID,
-		"client_ip":  s.clientIP.IP(r),
+		"event":       "auth.pairing_approved",
+		"pairing_ref": p.Ref(),
+		"account_id":  sess.Account.ID,
+		"client_ip":   s.clientIP.IP(r),
 	}).Info("auth")
 	audit.RecordOrLog(r.Context(), s.Audit, audit.Record{
 		AccountID: &sess.Account.ID,
 		Factor:    audit.FactorSession,
 		Event:     audit.EventUse,
-		Detail:    map[string]any{"reason": "pairing_approved", "pairing_id": p.ID},
+		Detail:    map[string]any{"reason": "pairing_approved", "pairing_ref": p.Ref()},
 	})
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -348,17 +390,40 @@ func (s *Server) handlePairCancelHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logx.WithContext(r.Context()).WithFields(logrus.Fields{
-		"event":      "auth.pairing_cancelled",
-		"pairing_id": p.ID,
-		"account_id": sess.Account.ID,
+		"event":       "auth.pairing_cancelled",
+		"pairing_ref": p.Ref(),
+		"account_id":  sess.Account.ID,
 	}).Info("auth")
 	audit.RecordOrLog(r.Context(), s.Audit, audit.Record{
 		AccountID: &sess.Account.ID,
 		Factor:    audit.FactorSession,
 		Event:     audit.EventRevoke,
-		Detail:    map[string]any{"reason": "pairing_cancelled", "pairing_id": p.ID},
+		Detail:    map[string]any{"reason": "pairing_cancelled", "pairing_ref": p.Ref()},
 	})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// pairingApproval reads how the approving session authenticated from its
+// persisted row: the session the new device redeems inherits it.
+func (s *Server) pairingApproval(ctx context.Context, sess *authn.Session) (pairing.Approval, error) {
+	if sess.Data == nil || sess.Data.SessionID == "" {
+		return pairing.Approval{}, authn.ErrNoSession()
+	}
+	row, err := s.sessionRowQ().GetSession(ctx, sess.Data.SessionID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return pairing.Approval{}, authn.ErrNoSession()
+		}
+		return pairing.Approval{}, err
+	}
+	if len(row.Amr) == 0 {
+		return pairing.Approval{}, authn.ErrNoSession()
+	}
+	return pairing.Approval{
+		AccountID:     sess.Account.ID,
+		AMR:           row.Amr,
+		UpstreamIDPID: row.UpstreamIdpID,
+	}, nil
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

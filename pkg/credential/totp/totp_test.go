@@ -15,6 +15,7 @@ import (
 
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/authn"
+	"prohibitorum/pkg/authn/authntest"
 	"prohibitorum/pkg/configx"
 	"prohibitorum/pkg/credential/password"
 	"prohibitorum/pkg/db"
@@ -81,7 +82,7 @@ type fakeQueries struct {
 	nextRecID          int32
 	consumeRecoveryErr error
 
-	throttle map[string]db.AuthThrottle
+	throttle *authntest.ThrottleStore
 	events   []db.InsertCredentialEventParams
 
 	getCalls      int
@@ -100,7 +101,7 @@ type fakeQueries struct {
 
 func newFakeQueries() *fakeQueries {
 	return &fakeQueries{
-		throttle:  map[string]db.AuthThrottle{},
+		throttle:  authntest.NewThrottleStore(),
 		nextRecID: 1,
 	}
 }
@@ -209,48 +210,24 @@ func (f *fakeQueries) DeleteAllRecoveryCodesByAccount(_ context.Context, account
 	return nil
 }
 
-func (f *fakeQueries) throttleKey(accountID int32, factor string) string {
-	return fmt.Sprintf("%d:%s", accountID, factor)
+func (f *fakeQueries) GetAuthThrottle(ctx context.Context, arg db.GetAuthThrottleParams) (db.AuthThrottle, error) {
+	return f.throttle.GetAuthThrottle(ctx, arg)
 }
 
-func (f *fakeQueries) GetAuthThrottle(_ context.Context, arg db.GetAuthThrottleParams) (db.AuthThrottle, error) {
-	row, ok := f.throttle[f.throttleKey(arg.AccountID, arg.Factor)]
-	if !ok {
-		return db.AuthThrottle{}, pgx.ErrNoRows
-	}
-	return row, nil
+func (f *fakeQueries) ReserveAuthAttempt(ctx context.Context, arg db.ReserveAuthAttemptParams) (db.ReserveAuthAttemptRow, error) {
+	return f.throttle.ReserveAuthAttempt(ctx, arg)
 }
 
-func (f *fakeQueries) BumpAuthThrottle(_ context.Context, arg db.BumpAuthThrottleParams) (db.BumpAuthThrottleRow, error) {
-	key := f.throttleKey(arg.AccountID, arg.Factor)
-	now := time.Now()
-	cur, ok := f.throttle[key]
-	if !ok {
-		cur = db.AuthThrottle{
-			AccountID:      arg.AccountID,
-			Factor:         arg.Factor,
-			FailedAttempts: 0,
-			WindowStart:    pgtype.Timestamptz{Time: now, Valid: true},
-		}
-	}
-	cur.FailedAttempts++
-	idx := int(cur.FailedAttempts) - 1
-	if idx >= len(arg.ScheduleMicros) {
-		idx = len(arg.ScheduleMicros) - 1
-	}
-	if idx < 0 || arg.ScheduleMicros[idx] <= 0 {
-		cur.LockedUntil = pgtype.Timestamptz{Valid: false}
-	} else {
-		d := time.Duration(arg.ScheduleMicros[idx]) * time.Microsecond
-		cur.LockedUntil = pgtype.Timestamptz{Time: now.Add(d), Valid: true}
-	}
-	f.throttle[key] = cur
-	return db.BumpAuthThrottleRow{FailedAttempts: cur.FailedAttempts, LockedUntil: cur.LockedUntil}, nil
+func (f *fakeQueries) ReleaseAuthAttempt(ctx context.Context, arg db.ReleaseAuthAttemptParams) error {
+	return f.throttle.ReleaseAuthAttempt(ctx, arg)
 }
 
-func (f *fakeQueries) ResetAuthThrottle(_ context.Context, arg db.ResetAuthThrottleParams) error {
-	delete(f.throttle, f.throttleKey(arg.AccountID, arg.Factor))
-	return nil
+func (f *fakeQueries) ResetAuthThrottle(ctx context.Context, arg db.ResetAuthThrottleParams) error {
+	return f.throttle.ResetAuthThrottle(ctx, arg)
+}
+
+func (f *fakeQueries) IsTrustedBrowser(ctx context.Context, arg db.IsTrustedBrowserParams) (bool, error) {
+	return f.throttle.IsTrustedBrowser(ctx, arg)
 }
 
 func (f *fakeQueries) InsertCredentialEvent(_ context.Context, arg db.InsertCredentialEventParams) error {
@@ -531,7 +508,7 @@ func TestStore_VerifyConcurrentLastStepRaceLoserGetsReplay(t *testing.T) {
 		t.Errorf("race loser: want ErrTOTPReplay, got %v", err)
 	}
 	// The race loser MUST also bump the throttle (audit's defense-in-depth).
-	row2, ok := f.throttle[f.throttleKey(1, "totp")]
+	row2, ok := f.throttle.Row(1, "totp")
 	if !ok || row2.FailedAttempts < 1 {
 		t.Errorf("race loser should have bumped throttle, got %+v ok=%v", row2, ok)
 	}
@@ -579,13 +556,13 @@ func TestStore_VerifyChecksLockedBeforeCrypto(t *testing.T) {
 
 	// Pre-populate a locked row. Use real time.Now for the schedule clock so
 	// the throttle (which uses its own time.Now) sees the deadline as future.
-	f.throttle[f.throttleKey(1, "totp")] = db.AuthThrottle{
+	f.throttle.Set(1, "totp", db.AuthThrottle{
 		AccountID:      1,
 		Factor:         "totp",
 		FailedAttempts: 5,
 		WindowStart:    pgtype.Timestamptz{Time: time.Now().Add(-time.Minute), Valid: true},
 		LockedUntil:    pgtype.Timestamptz{Time: time.Now().Add(time.Hour), Valid: true},
-	}
+	})
 	getsBefore := f.getCalls
 	_, err := s.Verify(ctx, 1, "anything")
 	if err == nil {
@@ -787,13 +764,13 @@ func TestStore_RecoveryCodeChecksLockedBeforeIteration(t *testing.T) {
 	s, f, _ := newTestStoreAt(t, at)
 	ctx := context.Background()
 
-	f.throttle[f.throttleKey(1, "recovery_code")] = db.AuthThrottle{
+	f.throttle.Set(1, "recovery_code", db.AuthThrottle{
 		AccountID:      1,
 		Factor:         "recovery_code",
 		FailedAttempts: 5,
 		WindowStart:    pgtype.Timestamptz{Time: time.Now().Add(-time.Minute), Valid: true},
 		LockedUntil:    pgtype.Timestamptz{Time: time.Now().Add(time.Hour), Valid: true},
-	}
+	})
 	err := s.VerifyRecoveryCode(ctx, 1, "ABCDEFGH23456789", "", "")
 	if err == nil {
 		t.Fatal("expected lockout error")
@@ -813,10 +790,10 @@ func TestStore_RecoveryCodeBusyIsNotAFailure(t *testing.T) {
 	matchRecoveryCodes = func(context.Context, string, []string) (int, error) { return -1, password.ErrBusy }
 	t.Cleanup(func() { matchRecoveryCodes = orig })
 
-	if _, err := s.MatchRecoveryCode(ctx, 1, "ABCDEFGH23456789"); !errors.Is(err, password.ErrBusy) {
+	if _, _, err := s.MatchRecoveryCode(ctx, 1, "ABCDEFGH23456789"); !errors.Is(err, password.ErrBusy) {
 		t.Fatalf("MatchRecoveryCode while busy: want password.ErrBusy, got %v", err)
 	}
-	if row, ok := f.throttle[f.throttleKey(1, "recovery_code")]; ok {
+	if row, ok := f.throttle.Row(1, "recovery_code"); ok && row.FailedAttempts != 0 {
 		t.Errorf("a busy check counted a recovery-code failure: %+v", row)
 	}
 	for _, e := range f.events {
@@ -897,7 +874,7 @@ func TestStore_VerifyFailureBumpsThrottle(t *testing.T) {
 			t.Fatalf("verify %d: want ErrTOTPInvalidCode, got %v", i+1, err)
 		}
 	}
-	row, ok := f.throttle[f.throttleKey(1, "totp")]
+	row, ok := f.throttle.Row(1, "totp")
 	if !ok {
 		t.Fatal("expected throttle row after 3 failures")
 	}
@@ -916,14 +893,14 @@ func TestStore_VerifySuccessResetsThrottle(t *testing.T) {
 	if _, err := s.Verify(ctx, 1, "000000"); !errors.Is(err, ErrTOTPInvalidCode) {
 		t.Fatalf("failure: %v", err)
 	}
-	if _, ok := f.throttle[f.throttleKey(1, "totp")]; !ok {
+	if _, ok := f.throttle.Row(1, "totp"); !ok {
 		t.Fatal("expected throttle row after failure")
 	}
 	code := codeAt(t, dek, *f.totpRow, 1, at, 0)
 	if _, err := s.Verify(ctx, 1, code); err != nil {
 		t.Fatalf("success Verify: %v", err)
 	}
-	if _, ok := f.throttle[f.throttleKey(1, "totp")]; ok {
+	if _, ok := f.throttle.Row(1, "totp"); ok {
 		t.Error("throttle row should have been reset after success")
 	}
 }

@@ -360,6 +360,8 @@ type accountUpdateQueries interface {
 	GetAccountByIDForUpdate(context.Context, int32) (db.Account, error)
 	CountActiveAdminsForUpdate(context.Context) (int64, error)
 	UpdateAccount(context.Context, db.UpdateAccountParams) (db.Account, error)
+	SetAccountDisabled(context.Context, db.SetAccountDisabledParams) (db.Account, error)
+	ConsumeResetEnrollmentsForAccount(context.Context, int32) error
 }
 
 type accountUpdateTx interface {
@@ -460,6 +462,11 @@ func (s *Server) handleUpdateAccount(ctx context.Context, in *updateAccountIn) (
 	if err != nil {
 		return nil, fmt.Errorf("handleUpdateAccount: update: %w", err)
 	}
+	if disabling {
+		if err := q.ConsumeResetEnrollmentsForAccount(ctx, updated.ID); err != nil {
+			return nil, fmt.Errorf("handleUpdateAccount: retire reset links: %w", err)
+		}
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("handleUpdateAccount: commit: %w", err)
@@ -539,7 +546,15 @@ func (s *Server) handleSetAccountDisabledHTTP(w http.ResponseWriter, r *http.Req
 
 	ctx := r.Context()
 
-	current, err := s.queries.GetAccountByID(ctx, body.ID)
+	tx, err := s.beginAccountUpdateTx(ctx)
+	if err != nil {
+		writeAuthErr(w, fmt.Errorf("handleSetAccountDisabled: begin tx: %w", err))
+		return
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := tx.Queries()
+
+	current, err := q.GetAccountByIDForUpdate(ctx, body.ID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeAuthErr(w, authn.ErrAccountNotFound())
@@ -555,7 +570,7 @@ func (s *Server) handleSetAccountDisabledHTTP(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	updated, err := s.queries.SetAccountDisabled(ctx, db.SetAccountDisabledParams{
+	updated, err := q.SetAccountDisabled(ctx, db.SetAccountDisabledParams{
 		ID:       body.ID,
 		Disabled: body.Disabled,
 	})
@@ -565,6 +580,19 @@ func (s *Server) handleSetAccountDisabledHTTP(w http.ResponseWriter, r *http.Req
 			return
 		}
 		writeAuthErr(w, fmt.Errorf("handleSetAccountDisabled: update: %w", err))
+		return
+	}
+	// A reset link issued before the account was stopped must not come back
+	// to life when it is re-enabled (PHB-206): disabling retires them all in
+	// the same transaction.
+	if body.Disabled {
+		if err := q.ConsumeResetEnrollmentsForAccount(ctx, updated.ID); err != nil {
+			writeAuthErr(w, fmt.Errorf("handleSetAccountDisabled: retire reset links: %w", err))
+			return
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		writeAuthErr(w, fmt.Errorf("handleSetAccountDisabled: commit: %w", err))
 		return
 	}
 
@@ -870,6 +898,77 @@ type reissueEnrollmentIn struct {
 	}
 }
 
+// ----- sign-in locks (admin) ----------------------------------------------
+
+type accountIDPathIn struct {
+	ID int32 `path:"id"`
+}
+
+type signInLocksOut struct {
+	Body contract.SignInLocksResponse
+}
+
+func (s *Server) handleListAccountSignInLocks(ctx context.Context, in *accountIDPathIn) (*signInLocksOut, error) {
+	if _, err := s.queries.GetAccountByID(ctx, in.ID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, authErrToHuma(authn.ErrAccountNotFound())
+		}
+		return nil, fmt.Errorf("handleListAccountSignInLocks: load: %w", err)
+	}
+	rows, err := s.queries.ListAuthThrottleLocks(ctx, in.ID)
+	if err != nil {
+		return nil, fmt.Errorf("handleListAccountSignInLocks: list: %w", err)
+	}
+	out := &signInLocksOut{Body: contract.SignInLocksResponse{Items: make([]contract.SignInLock, 0, len(rows))}}
+	for _, row := range rows {
+		out.Body.Items = append(out.Body.Items, contract.SignInLock{
+			Factor:         row.Factor,
+			LockedUntil:    row.LockedUntil.Time,
+			FailedAttempts: row.FailedAttempts,
+			KnownBrowser:   row.Bucket != "",
+		})
+	}
+	return out, nil
+}
+
+type clearSignInLocksIn struct {
+	Body struct {
+		ID int32 `json:"id"`
+	}
+}
+
+// handleClearAccountSignInLocks lets an administrator let the owner back in
+// after outsiders' failed attempts locked a sign-in method (PHB-245): every
+// lock and failure count of the account is dropped.
+func (s *Server) handleClearAccountSignInLocks(ctx context.Context, in *clearSignInLocksIn) (*struct{}, error) {
+	if _, err := s.queries.GetAccountByID(ctx, in.Body.ID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, authErrToHuma(authn.ErrAccountNotFound())
+		}
+		return nil, fmt.Errorf("handleClearAccountSignInLocks: load: %w", err)
+	}
+	if err := s.queries.DeleteAuthThrottleForAccount(ctx, in.Body.ID); err != nil {
+		return nil, fmt.Errorf("handleClearAccountSignInLocks: clear: %w", err)
+	}
+	sess := authn.SessionFromContext(ctx)
+	actorID := int32(0)
+	if sess != nil {
+		actorID = sess.Account.ID
+	}
+	logx.WithContext(ctx).WithFields(logrus.Fields{
+		"event":     "auth.sign_in_locks_cleared",
+		"actor_id":  actorID,
+		"target_id": in.Body.ID,
+	}).Info("auth")
+	audit.RecordOrLog(ctx, s.Audit, audit.Record{
+		AccountID: auditActor(sess),
+		Factor:    audit.FactorAccount,
+		Event:     audit.EventUpdate,
+		Detail:    map[string]any{"target_id": in.Body.ID, "action": "clear_sign_in_locks"},
+	})
+	return nil, nil
+}
+
 type enrollmentURLOut struct {
 	Body contract.EnrollmentURLResponse
 }
@@ -884,9 +983,13 @@ func (s *Server) handleReissueEnrollment(ctx context.Context, in *reissueEnrollm
 		return nil, fmt.Errorf("handleReissueEnrollment: load: %w", err)
 	}
 
+	// The new link replaces every earlier one (PHB-206), in one transaction.
 	id := in.Body.ID
-	token, expiresAt, err := enrollment.IssueEnrollment(ctx, s.queries, enrollment.IntentReset, &id, 0, nil)
+	token, expiresAt, err := enrollment.IssueReplacingReset(ctx, s.dbPool, s.queries, id, 0)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, authErrToHuma(authn.ErrAccountNotFound())
+		}
 		return nil, fmt.Errorf("handleReissueEnrollment: issue: %w", err)
 	}
 

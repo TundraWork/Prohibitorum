@@ -110,3 +110,14 @@ WHERE intent = 'invite'
   AND federated_upstream_idp_id IS NOT NULL
 GROUP BY federated_upstream_idp_id;
 
+
+-- name: ConsumeResetEnrollmentsForAccount :exec
+-- Retires every unused reset link of one account. Reissuing a link,
+-- completing a reset and disabling the account all call it, so a link that
+-- was superseded, already served its purpose, or belongs to an account an
+-- administrator stopped stays unusable (PHB-206).
+UPDATE enrollment
+SET consumed_at = now()
+WHERE intent = 'reset'
+  AND target_account_id = @account_id::int
+  AND consumed_at IS NULL;

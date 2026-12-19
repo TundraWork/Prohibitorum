@@ -1240,7 +1240,7 @@ type signOutPassStore struct {
 }
 
 func (s signOutPassStore) SetEx(ctx context.Context, key, value string, ttl time.Duration) error {
-	if strings.HasPrefix(key, faSignOutKey("")) {
+	if strings.HasPrefix(key, "fa:signout:") {
 		return errors.New("kv down")
 	}
 	return s.Store.SetEx(ctx, key, value, ttl)

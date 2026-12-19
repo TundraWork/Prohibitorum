@@ -3,7 +3,6 @@ package password
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/authn"
+	"prohibitorum/pkg/authn/authntest"
 	"prohibitorum/pkg/configx"
 	"prohibitorum/pkg/db"
 )
@@ -27,12 +27,12 @@ type fakeQueries struct {
 	hashOnlyUpdates []db.UpdatePasswordHashOnlyParams
 	deletes         []int32
 	getCalled       int
-	throttle        map[string]db.AuthThrottle
+	throttle        *authntest.ThrottleStore
 	events          []db.InsertCredentialEventParams
 }
 
 func newFakeQueries() *fakeQueries {
-	return &fakeQueries{throttle: map[string]db.AuthThrottle{}}
+	return &fakeQueries{throttle: authntest.NewThrottleStore()}
 }
 
 func (f *fakeQueries) GetPasswordCredential(_ context.Context, accountID int32) (db.PasswordCredential, error) {
@@ -67,47 +67,24 @@ func (f *fakeQueries) DeletePasswordCredential(_ context.Context, accountID int3
 	return nil
 }
 
-func (f *fakeQueries) throttleKey(accountID int32, factor string) string {
-	return fmt.Sprintf("%d:%s", accountID, factor)
+func (f *fakeQueries) GetAuthThrottle(ctx context.Context, arg db.GetAuthThrottleParams) (db.AuthThrottle, error) {
+	return f.throttle.GetAuthThrottle(ctx, arg)
 }
 
-func (f *fakeQueries) GetAuthThrottle(_ context.Context, arg db.GetAuthThrottleParams) (db.AuthThrottle, error) {
-	row, ok := f.throttle[f.throttleKey(arg.AccountID, arg.Factor)]
-	if !ok {
-		return db.AuthThrottle{}, pgx.ErrNoRows
-	}
-	return row, nil
+func (f *fakeQueries) ReserveAuthAttempt(ctx context.Context, arg db.ReserveAuthAttemptParams) (db.ReserveAuthAttemptRow, error) {
+	return f.throttle.ReserveAuthAttempt(ctx, arg)
 }
 
-func (f *fakeQueries) BumpAuthThrottle(_ context.Context, arg db.BumpAuthThrottleParams) (db.BumpAuthThrottleRow, error) {
-	key := f.throttleKey(arg.AccountID, arg.Factor)
-	now := time.Now()
-	cur, ok := f.throttle[key]
-	if !ok {
-		cur = db.AuthThrottle{
-			AccountID:   arg.AccountID,
-			Factor:      arg.Factor,
-			WindowStart: pgtype.Timestamptz{Time: now, Valid: true},
-		}
-	}
-	cur.FailedAttempts++
-	idx := int(cur.FailedAttempts) - 1
-	if idx >= len(arg.ScheduleMicros) {
-		idx = len(arg.ScheduleMicros) - 1
-	}
-	if idx < 0 || arg.ScheduleMicros[idx] <= 0 {
-		cur.LockedUntil = pgtype.Timestamptz{Valid: false}
-	} else {
-		d := time.Duration(arg.ScheduleMicros[idx]) * time.Microsecond
-		cur.LockedUntil = pgtype.Timestamptz{Time: now.Add(d), Valid: true}
-	}
-	f.throttle[key] = cur
-	return db.BumpAuthThrottleRow{FailedAttempts: cur.FailedAttempts, LockedUntil: cur.LockedUntil}, nil
+func (f *fakeQueries) ReleaseAuthAttempt(ctx context.Context, arg db.ReleaseAuthAttemptParams) error {
+	return f.throttle.ReleaseAuthAttempt(ctx, arg)
 }
 
-func (f *fakeQueries) ResetAuthThrottle(_ context.Context, arg db.ResetAuthThrottleParams) error {
-	delete(f.throttle, f.throttleKey(arg.AccountID, arg.Factor))
-	return nil
+func (f *fakeQueries) ResetAuthThrottle(ctx context.Context, arg db.ResetAuthThrottleParams) error {
+	return f.throttle.ResetAuthThrottle(ctx, arg)
+}
+
+func (f *fakeQueries) IsTrustedBrowser(ctx context.Context, arg db.IsTrustedBrowserParams) (bool, error) {
+	return f.throttle.IsTrustedBrowser(ctx, arg)
 }
 
 func (f *fakeQueries) InsertCredentialEvent(_ context.Context, arg db.InsertCredentialEventParams) error {
@@ -214,7 +191,7 @@ func TestStore_VerifyThrottlesOnFailure(t *testing.T) {
 			t.Fatalf("verify %d: want ErrPasswordIncorrect, got %v", i+1, err)
 		}
 	}
-	row, ok := f.throttle[f.throttleKey(42, "password")]
+	row, ok := f.throttle.Row(42, "password")
 	if !ok {
 		t.Fatal("expected auth_throttle row after 3 failures")
 	}
@@ -237,13 +214,13 @@ func TestStore_VerifySuccessResetsThrottle(t *testing.T) {
 	if err := s.Verify(ctx, 42, "wrong"); !errors.Is(err, ErrPasswordIncorrect) {
 		t.Fatalf("Verify wrong: %v", err)
 	}
-	if _, ok := f.throttle[f.throttleKey(42, "password")]; !ok {
+	if _, ok := f.throttle.Row(42, "password"); !ok {
 		t.Fatal("expected throttle row after failure")
 	}
 	if err := s.Verify(ctx, 42, "pw"); err != nil {
 		t.Fatalf("Verify correct: %v", err)
 	}
-	if _, ok := f.throttle[f.throttleKey(42, "password")]; ok {
+	if _, ok := f.throttle.Row(42, "password"); ok {
 		t.Errorf("throttle row should have been deleted after success")
 	}
 }
@@ -256,13 +233,13 @@ func TestStore_VerifyChecksLockedBeforeCrypto(t *testing.T) {
 	// Pre-populate a locked throttle row and a garbage hash. If the locked
 	// check happens AFTER crypto, the garbage hash would yield a PHC-decode
 	// error (not factor_locked).
-	f.throttle[f.throttleKey(42, "password")] = db.AuthThrottle{
+	f.throttle.Set(42, "password", db.AuthThrottle{
 		AccountID:      42,
 		Factor:         "password",
 		FailedAttempts: 5,
 		WindowStart:    pgtype.Timestamptz{Time: time.Now().Add(-time.Minute), Valid: true},
 		LockedUntil:    pgtype.Timestamptz{Time: time.Now().Add(time.Hour), Valid: true},
-	}
+	})
 	f.pwRow = &db.PasswordCredential{AccountID: 42, Hash: "not-a-valid-phc-string"}
 	getsBefore := f.getCalled
 
@@ -597,7 +574,7 @@ func TestStoreVerifyBusyIsNotAFailure(t *testing.T) {
 	if err := s.Verify(ctx, 42, "wrong"); !errors.Is(err, ErrBusy) {
 		t.Fatalf("Verify with every slot held: want ErrBusy, got %v", err)
 	}
-	if row, ok := f.throttle[f.throttleKey(42, "password")]; ok {
+	if row, ok := f.throttle.Row(42, "password"); ok && row.FailedAttempts != 0 {
 		t.Errorf("a busy Verify counted a failure: %+v", row)
 	}
 	for _, e := range f.events[eventsBefore:] {

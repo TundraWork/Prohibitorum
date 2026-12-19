@@ -106,7 +106,7 @@ func (s *Server) localFederationAdvanceRequest(r *http.Request) federation.Advan
 	request := federation.AdvanceRequest{
 		FlowID: chi.URLParam(r, "flow"), CallbackRoute: federation.CallbackRouteLocal,
 	}
-	if cookie, err := r.Cookie(sessstore.FedStateCookieName); err == nil {
+	if cookie, err := r.Cookie(sessstore.CookieNameFor(s.config, sessstore.FedStateCookieName)); err == nil {
 		request.BrowserToken = cookie.Value
 	}
 	if session := s.linkFlowSession(r, request.FlowID, request.BrowserToken); session != nil && session.Account != nil && session.Data != nil {
