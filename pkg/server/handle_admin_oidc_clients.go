@@ -265,6 +265,10 @@ func (s *Server) handleCreateOIDCApplicationHTTP(w http.ResponseWriter, r *http.
 			writeAuthErr(w, ae)
 			return
 		}
+		if errors.Is(err, oidc.ErrInvalidRedirectURI) {
+			writeAuthErr(w, authn.ErrInvalidRedirectURI())
+			return
+		}
 		writeAuthErr(w, authn.ErrBadRequest())
 		return
 	}
@@ -346,6 +350,10 @@ func (s *Server) handleUpdateOIDCApplicationHTTP(w http.ResponseWriter, r *http.
 	// Enforce at least one redirect URI.
 	if len(body.RedirectURIs) == 0 {
 		writeAuthErr(w, authn.ErrBadRequest())
+		return
+	}
+	if oidc.ValidateRedirectURIs(body.RedirectURIs) != nil || oidc.ValidateRedirectURIs(body.PostLogoutRedirectURIs) != nil {
+		writeAuthErr(w, authn.ErrInvalidRedirectURI())
 		return
 	}
 	// A public client cannot opt out of PKCE (protocol-level rule; the DB

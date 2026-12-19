@@ -392,6 +392,16 @@ msgid "error.pixabay_key_required"
 msgstr "A Pixabay API key is required to use Pixabay pictures."
 
 #. js-lingui-explicit-id
+#: src/api/errors.ts
+msgid "error.invalid_redirect_uri"
+msgstr "A redirect address cannot be registered. Addresses must be absolute and cannot contain a fragment, user information or a wildcard."
+
+#. js-lingui-explicit-id
+#: src/pages/admin/oidc-applications/oidc-validation.ts
+msgid "admin.oidc-apps.uri.fragment"
+msgstr "A redirect address cannot contain a fragment (# and what follows)."
+
+#. js-lingui-explicit-id
 #: src/pages/admin/oidc-applications/oidc-validation.ts
 msgid "admin.oidc-apps.scope.offline-access"
 msgstr "A refresh token for keeping the client signed in."
@@ -7145,6 +7155,11 @@ msgstr "Recovery codes"
 #: src/components/custom/PasswordTotpStepHeader.tsx
 msgid "enroll.password_totp.steps.codes"
 msgstr "Recovery codes"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/oidc-applications/oidc-validation.ts
+msgid "admin.oidc-apps.uri.wildcard"
+msgstr "Redirect addresses are matched exactly and do not support the * wildcard."
 
 #. js-lingui-explicit-id
 #: src/pages/admin/oidc-applications/SignInFields.tsx

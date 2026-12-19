@@ -20,8 +20,14 @@ import (
 //     a signature-valid-but-expired hint passes. We additionally require that
 //     the hint was issued by THIS provider (iss == configured Issuer); a hint
 //     for some other issuer is rejected.
-//   - When the hint identifies a live IdP session (sub + sid), that single
-//     session is revoked and the logout is audited.
+//   - When the hint identifies a live IdP session (sub + sid) that this very
+//     browser holds, that single session is revoked and the logout is
+//     audited. A hint is no proof that the request comes from that session's
+//     browser: anyone holding one of the user's ID tokens could otherwise end
+//     the session from anywhere (RP-Initiated Logout §2, §6). A hint naming
+//     a session this browser does not hold revokes nothing; the redirect
+//     still happens. The session cookie is SameSite=Lax, so an RP that
+//     navigates the browser here sends it.
 //   - post_logout_redirect_uri (optional): exact-matched against the hint
 //     client's registered PostLogoutRedirectUris allowlist. A mismatch — or a
 //     post_logout_redirect_uri presented without a hint to identify the client
@@ -49,8 +55,8 @@ func (p *Provider) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		// Task 4 encodes a single audience as a bare string.
 		clientID, _ = claims["aud"].(string)
 
-		if sid != "" {
-			if acct, err := accountFromTokenClaims(ctx, p.queries, claims); err == nil {
+		if held := browserSessionAccount(r, sid); sid != "" && held != 0 {
+			if acct, err := accountFromTokenClaims(ctx, p.queries, claims); err == nil && acct.ID == held {
 				if _, err := p.sessions.RevokeBySessionID(ctx, acct.ID, sid); err == nil {
 					p.auditLogout(ctx, r, acct.ID, clientID)
 				}
@@ -134,4 +140,15 @@ func (p *Provider) verifyIDTokenHint(ctx context.Context, hint string) (map[stri
 		return nil, errInvalidIDTokenHint
 	}
 	return claims, nil
+}
+
+// browserSessionAccount is the account of the request browser's session sid,
+// 0 when the browser does not hold it.
+func browserSessionAccount(r *http.Request, sid string) int32 {
+	for _, sess := range browserAccounts(r) {
+		if sess.Data != nil && sess.Data.SessionID == sid {
+			return sess.Data.AccountID
+		}
+	}
+	return 0
 }

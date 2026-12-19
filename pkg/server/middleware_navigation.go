@@ -42,8 +42,12 @@ var navigationPagePaths = []string{
 	"/maintenance", "/require-identity/",
 }
 
-// handoffPath is where the browser collects a redirect a hop held for it.
-const handoffPath = "/oauth/handoff"
+// handoffPath is where the browser collects a redirect a hop held for it;
+// handoffFlowParam names which one, as two hops can be answered at once.
+const (
+	handoffPath      = "/oauth/handoff"
+	handoffFlowParam = "h"
+)
 
 const (
 	handoffKeyPrefix = "nav_handoff:"
@@ -57,8 +61,9 @@ type navigationLocation struct {
 
 // navigationMW answers a hop's redirect as 200 {"location": …} when the
 // request asks for it. A destination that is one of the dashboard's pages is
-// named; any other is kept server-side under a key in an HttpOnly cookie and
-// the answer names handoffPath, which the browser loads to be sent on. The
+// named; any other is kept server-side under a key in an HttpOnly cookie of
+// its own and the answer names handoffPath with that cookie's flow, which the
+// browser loads to be sent on. The
 // hop itself runs once either way, and everything else it does — the session
 // it reads, the cookies it sets, what it audits — is unchanged, as is any
 // answer that is not a redirect.
@@ -110,15 +115,15 @@ func (w *navigationWriter) WriteHeader(code int) {
 	}
 	named := location
 	if !navigationPage(location, w.cfg) {
-		key, err := holdRedirect(w.r, w.store, location)
+		flow, key, err := holdRedirect(w.r, w.store, location)
 		if err != nil {
 			// The browser cannot be sent there from here; the plain
 			// redirect is what the page falls back from.
 			w.ResponseWriter.WriteHeader(code)
 			return
 		}
-		http.SetCookie(w.ResponseWriter, sessstore.HandoffCookie(w.cfg, key))
-		named = handoffPath
+		http.SetCookie(w.ResponseWriter, sessstore.HandoffCookie(w.cfg, flow, key))
+		named = handoffPath + "?" + url.Values{handoffFlowParam: {flow}}.Encode()
 	}
 	w.named = true
 	h := w.Header()
@@ -175,20 +180,33 @@ func isPublicOrigin(origin string, origins []string) bool {
 	return false
 }
 
-// holdRedirect keeps location for the browser that asked and returns its key.
-func holdRedirect(r *http.Request, store kv.Store, location string) (string, error) {
+// holdRedirect keeps location for the browser that asked and returns the
+// flow that names it and the key its cookie carries.
+func holdRedirect(r *http.Request, store kv.Store, location string) (flow, key string, err error) {
 	if store == nil {
-		return "", errors.New("navigation: no store")
+		return "", "", errors.New("navigation: no store")
 	}
-	buf := make([]byte, 32)
+	buf := make([]byte, 32+handoffFlowBytes)
 	if _, err := rand.Read(buf); err != nil {
-		return "", err
+		return "", "", err
 	}
-	key := base64.RawURLEncoding.EncodeToString(buf)
+	key = base64.RawURLEncoding.EncodeToString(buf[:32])
+	flow = base64.RawURLEncoding.EncodeToString(buf[32:])
 	if err := store.SetEx(r.Context(), handoffKeyPrefix+key, location, handoffTTL); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return key, nil
+	return flow, key, nil
+}
+
+// handoffFlowBytes is the randomness in a flow name: it only tells one held
+// redirect's cookie from another's, so it need not be secret.
+const handoffFlowBytes = 9
+
+// validHandoffFlow reports whether flow can be a flow holdRedirect named, so
+// the address cannot pick an arbitrary cookie name.
+func validHandoffFlow(flow string) bool {
+	raw, err := base64.RawURLEncoding.DecodeString(flow)
+	return err == nil && len(raw) == handoffFlowBytes
 }
 
 // handleNavigationHandoff sends the browser on to the redirect a hop held for
@@ -196,8 +214,13 @@ func holdRedirect(r *http.Request, store kv.Store, location string) (string, err
 // continue, and the error page says so.
 func (s *Server) handleNavigationHandoff(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	http.SetCookie(w, sessstore.ClearedHandoffCookie(s.config))
-	c, err := r.Cookie(sessstore.CookieNameFor(s.config, sessstore.HandoffCookieName))
+	flow := r.URL.Query().Get(handoffFlowParam)
+	if !validHandoffFlow(flow) {
+		weberr.RedirectToError(w, r, "invalid_request", weberr.NewRef())
+		return
+	}
+	http.SetCookie(w, sessstore.ClearedHandoffCookie(s.config, flow))
+	c, err := r.Cookie(sessstore.CookieNameFor(s.config, sessstore.HandoffCookieName+"_"+flow))
 	if err != nil || c.Value == "" {
 		weberr.RedirectToError(w, r, "invalid_request", weberr.NewRef())
 		return

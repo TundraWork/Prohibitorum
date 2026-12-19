@@ -38,7 +38,8 @@ func TestLogoutRevokedSessionDropsBrowserEntry(t *testing.T) {
 	q := url.Values{}
 	q.Set("id_token_hint", h.mintHint(t, data7.SessionID, time.Now().Add(time.Hour)))
 	rec := httptest.NewRecorder()
-	h.p.HandleLogout(rec, logoutReq(q))
+	// The browser that held account 7's session sends the logout.
+	h.p.HandleLogout(rec, logoutReqFrom(q, data7.SessionID))
 	if rec.Code != http.StatusFound {
 		t.Fatalf("logout status = %d, want 302; body=%s", rec.Code, rec.Body.String())
 	}

@@ -121,6 +121,24 @@ describe("address list", () => {
     });
   });
 
+  it("refuses a fragment or a wildcard host, which the server refuses", () => {
+    for (const row of ["https://a.example/cb#frag", "https://a.example/cb#"]) {
+      expect(uriListProblem([row])?.message.id).toBe(
+        "admin.oidc-apps.uri.fragment",
+      );
+    }
+    // Chromium hands the * back as %2A.
+    for (const row of [
+      "https://*.example.com/cb",
+      "https://%2A.example.com/cb",
+    ]) {
+      expect(uriListProblem([row])?.message.id).toBe(
+        "admin.oidc-apps.uri.wildcard",
+      );
+    }
+    expect(uriListProblem(["https://a.example/cb?x=*"])).toBeUndefined();
+  });
+
   it("refuses the same address twice, naming the later row", () => {
     expect(
       uriListProblem([

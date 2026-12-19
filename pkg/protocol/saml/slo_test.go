@@ -1478,3 +1478,32 @@ func TestSLODistinctRequestAlreadyGoneSessionStillSuccess(t *testing.T) {
 func (fakeSessionQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
 	return nil
 }
+
+// The LogoutRequest counterpart of
+// TestAuthnReqPostNamespaceDeclsDoNotRewriteFields (PHB-268).
+func TestSLOPostNamespaceDeclsDoNotRewriteFields(t *testing.T) {
+	h := newSLOHarness(t, sloSP())
+	req := buildLogoutPost(t, sloReqOpts{
+		id:          "_slo-post-signed-id",
+		destination: testSLOURL,
+		nameID:      "user-nameid-ns",
+		sign:        true,
+		signKey:     h.spKey,
+	}, h.spCert.Raw)
+	req = withRootAttrs(t, req, `xmlns:ID="_fresh" xmlns:NotOnOrAfter="2999-01-01T00:00:00Z"`)
+
+	var lr crewjam.LogoutRequest
+	el, err := decodePostLogoutRequest(req, &lr)
+	if err != nil {
+		t.Fatalf("decodePostLogoutRequest: %v", err)
+	}
+	if lr.ID != "_slo-post-signed-id" {
+		t.Errorf("ID = %q, want the signed _slo-post-signed-id", lr.ID)
+	}
+	if lr.NotOnOrAfter != nil {
+		t.Errorf("NotOnOrAfter = %v, want none (the signed request has none)", lr.NotOnOrAfter)
+	}
+	if el == nil {
+		t.Fatal("no root element returned")
+	}
+}

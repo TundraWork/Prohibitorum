@@ -107,6 +107,7 @@ func init() {
 		{Code: "federation_invite_provider_mismatch", Status: http.StatusConflict, LocaleKey: "errors.federation_invite_provider_mismatch", DiagnosticKind: "federation", DetailKeys: map[string]struct{}{"federation": {}, "federationName": {}}},
 		{Code: "upstream_idp_link_only", Status: http.StatusBadRequest, LocaleKey: "errors.upstream_idp_link_only", DiagnosticKind: "federation", DetailKeys: map[string]struct{}{"expectedUpstreamIdpSlug": {}}},
 		{Code: "oidc_client_already_exists", Status: http.StatusConflict, LocaleKey: "errors.oidc_client_already_exists", DiagnosticKind: "validation"},
+		{Code: "invalid_redirect_uri", Status: http.StatusBadRequest, LocaleKey: "errors.invalid_redirect_uri", DiagnosticKind: "validation"},
 		{Code: "forward_auth_host_taken", Status: http.StatusConflict, LocaleKey: "errors.forward_auth_host_taken", DiagnosticKind: "validation"},
 		{Code: "invalid_forward_auth_host", Status: http.StatusBadRequest, LocaleKey: "errors.invalid_forward_auth_host", DiagnosticKind: "validation"},
 		{Code: "upstream_idp_already_exists", Status: http.StatusConflict, LocaleKey: "errors.upstream_idp_already_exists", DiagnosticKind: "validation"},
@@ -801,6 +802,12 @@ func WithFederation(err error, slug, name string) error {
 // unique constraint on client_id. Status 409.
 func ErrClientAlreadyExists() *AuthError {
 	return newErr(http.StatusConflict, "oidc_client_already_exists", "An OIDC client with this client_id already exists.")
+}
+
+// ErrInvalidRedirectURI is returned when a redirect or post-logout redirect
+// URI cannot be registered (oidc.ValidateRedirectURIs). Status 400.
+func ErrInvalidRedirectURI() *AuthError {
+	return newErr(http.StatusBadRequest, "invalid_redirect_uri", "A redirect URI is not an absolute URI without a fragment, user information or wildcard.")
 }
 
 // ErrUpstreamIDPAlreadyExists is returned when an upstream IdP insert violates

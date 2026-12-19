@@ -102,38 +102,38 @@ func TestCodesConsumeUnknown(t *testing.T) {
 	}
 }
 
-func TestCodesMarkAndReadUsedFamily(t *testing.T) {
+func TestCodesMarkAndReadUse(t *testing.T) {
 	ctx := context.Background()
 	store := kv.NewMemoryStore()
 	t.Cleanup(func() { _ = store.Close() })
 
 	const code = "consumed-code"
-	const family = "family-99"
+	want := codeUse{JTI: "jti-1", Exp: 1700000000, FamilyID: "family-99"}
 
-	if err := markCodeUsed(ctx, store, code, family, AuthorizationCodeTTL); err != nil {
+	if err := markCodeUsed(ctx, store, code, want, AuthorizationCodeTTL); err != nil {
 		t.Fatalf("markCodeUsed: %v", err)
 	}
 
-	gotFamily, ok := usedFamily(ctx, store, code)
+	got, ok := codeUseOf(ctx, store, code)
 	if !ok {
-		t.Fatal("usedFamily: ok=false, want true")
+		t.Fatal("codeUseOf: ok=false, want true")
 	}
-	if gotFamily != family {
-		t.Errorf("usedFamily: got %q, want %q", gotFamily, family)
+	if got != want {
+		t.Errorf("codeUseOf: got %+v, want %+v", got, want)
 	}
 }
 
-func TestCodesUsedFamilyUnmarked(t *testing.T) {
+func TestCodesUseUnmarked(t *testing.T) {
 	ctx := context.Background()
 	store := kv.NewMemoryStore()
 	t.Cleanup(func() { _ = store.Close() })
 
-	gotFamily, ok := usedFamily(ctx, store, "never-marked")
+	got, ok := codeUseOf(ctx, store, "never-marked")
 	if ok {
-		t.Errorf("usedFamily: ok=true, want false")
+		t.Errorf("codeUseOf: ok=true, want false")
 	}
-	if gotFamily != "" {
-		t.Errorf("usedFamily: got %q, want empty", gotFamily)
+	if got != (codeUse{}) {
+		t.Errorf("codeUseOf: got %+v, want zero", got)
 	}
 }
 

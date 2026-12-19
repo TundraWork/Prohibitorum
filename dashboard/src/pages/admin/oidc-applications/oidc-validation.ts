@@ -156,6 +156,17 @@ const addressSpaces = msg({
   message: "Remove the spaces at either end.",
 });
 
+const addressFragment = msg({
+  id: "admin.oidc-apps.uri.fragment",
+  message: "A redirect address cannot contain a fragment (# and what follows).",
+});
+
+const addressWildcard = msg({
+  id: "admin.oidc-apps.uri.wildcard",
+  message:
+    "Redirect addresses are matched exactly and do not support the * wildcard.",
+});
+
 const addressDuplicate = msg({
   id: "admin.oidc-apps.uri.duplicate",
   message: "This address is already in the list.",
@@ -189,6 +200,23 @@ export function absoluteHttpUrlProblem(
 }
 
 /**
+ * Why one redirect address cannot be registered, or undefined when it can:
+ * the address rule above, plus what the server refuses in a redirect address
+ * (`ValidateRedirectURIs` in `pkg/protocol/oidc/redirect_uri.go`). A fragment
+ * is not allowed in a redirect (RFC 6749 §3.1.2), and an address is matched
+ * as written, so a `*` in the host would only ever match itself.
+ */
+function redirectAddressProblem(value: string): MessageDescriptor | undefined {
+  const problem = absoluteHttpUrlProblem(value);
+  if (problem !== undefined) return problem;
+  if (value.includes("#")) return addressFragment;
+  // Chromium writes a host's * as %2A; Node keeps it.
+  if (decodeURIComponent(new URL(value).host).includes("*"))
+    return addressWildcard;
+  return undefined;
+}
+
+/**
  * The first row of an address list that is not usable, or undefined when every
  * row is.
  *
@@ -203,7 +231,7 @@ export function uriListProblem(
   for (const [index, row] of rows.entries()) {
     if (row.trim() === "") return { index, message: addressRequired };
     if (row !== row.trim()) return { index, message: addressSpaces };
-    const problem = absoluteHttpUrlProblem(row);
+    const problem = redirectAddressProblem(row);
     if (problem !== undefined) return { index, message: problem };
     if (seen.has(row)) return { index, message: addressDuplicate };
     seen.add(row);

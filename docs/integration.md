@@ -229,7 +229,7 @@ Public clients (no secret) always require PKCE, and PKCE is **S256-only** everyw
 
 ### Access token shape (RFC 9068)
 
-Access tokens are signed JWTs with `typ: at+jwt`; resource servers MUST reject any other `typ`. Claims: `iss`, `sub`, `aud` (the issuer), `exp`, `iat`, `jti`, `client_id`, `scope`, and `sid` when the token comes from a sign-in session. Introspection reports a token inactive once its sign-in session is revoked, the user withdraws consent or the application's access policy no longer admits the account; a token verified locally stays valid until `exp`. Revocation writes the token's `jti` to `revoked_jti`. Self-validating resource servers should consult `/oauth/introspect` (or a `revoked_jti` snapshot) when a token's identity matters more than its claims.
+Access tokens are signed JWTs with `typ: at+jwt`; resource servers MUST reject any other `typ`. Claims: `iss`, `sub`, `aud` (the issuer), `exp`, `iat`, `jti`, `client_id`, `scope`, and `sid` when the token comes from a sign-in session. Every access token carries the same `aud`, whichever application it was issued to, so a resource server that validates tokens itself MUST also require `client_id` to be its own application's client ID (or one on its own allowlist). Otherwise a token issued to another application is accepted, including one held by a user whom this application's access policy refuses. A resource server that cannot do this check should call `/oauth/introspect` with its own client credentials instead, which reports a token issued to another client as inactive. Introspection reports a token inactive once its sign-in session is revoked, the user withdraws consent or the application's access policy no longer admits the account; a token verified locally stays valid until `exp`. Revocation writes the token's `jti` to `revoked_jti`. Self-validating resource servers should consult `/oauth/introspect` (or a `revoked_jti` snapshot) when a token's identity matters more than its claims.
 
 ### Library recommendations
 
@@ -944,6 +944,8 @@ prohibitorum oidc-client list
 # client_id   display_name   auth_method            disabled
 ```
 
+Redirect URIs are matched exactly. A native app or CLI that listens on whichever loopback port it can open registers `http://127.0.0.1/<path>` (or `http://[::1]/<path>`) once; at authorization any port on that address is accepted (RFC 8252 §7.3). `localhost` has no such exception. Registration refuses a relative URI, a fragment, user information, a `*` in the host and `javascript:`/`data:`-style schemes, for redirect and post-logout redirect URIs alike. A native app's private-use scheme (`com.example.app:/callback`) is accepted.
+
 Confirm the key is live:
 
 ```bash
@@ -1026,7 +1028,7 @@ curl -s -X POST https://auth.example.com/oauth/token \
 
 Public clients (`none`) send `client_id` in the body, no secret at all, and bind the exchange with PKCE. Presenting a secret through both channels at once is rejected (RFC 6749 §2.3), as is any credential from a public client. Every such failure returns `401` `invalid_client` with no distinction between causes.
 
-**Validate the id_token** (the RP does this): fetch `/oauth/jwks`, resolve the key by the token header `kid`, verify the RS256 signature, then check `iss`, `aud == client_id`, `exp > now`, and `nonce ==` the value sent in step 1. The id_token also carries `sub`, `at_hash`, `sid`, `auth_time`, `amr`. The access token is a JWS with JOSE `typ: at+jwt` and a `jti` claim (RFC 9068) — resource servers MUST reject any other `typ`.
+**Validate the id_token** (the RP does this): fetch `/oauth/jwks`, resolve the key by the token header `kid`, verify the RS256 signature, then check `iss`, `aud == client_id`, `exp > now`, and `nonce ==` the value sent in step 1. The id_token also carries `sub`, `at_hash`, `sid`, `auth_time`, `amr`. The access token is a JWS with JOSE `typ: at+jwt` and a `jti` claim (RFC 9068) — resource servers MUST reject any other `typ`, and MUST require `client_id` to be their own application's (see "Access token shape (RFC 9068)").
 
 ### 3. `/oauth/userinfo` (Bearer access token)
 
@@ -1099,7 +1101,7 @@ GET https://auth.example.com/oidc/logout
 Location: https://rp.example.com/rp/post-logout?state=<state>
 ```
 
-The OP validates the `id_token_hint`'s signature + `iss` (tolerating an expired hint), then **revokes the Prohibitorum session named by the hint's `sid` claim** — the user's IdP session is gone. The `post_logout_redirect_uri` must exactly match one of the client's registered `post_logout_redirect_uris`, or the request is rejected directly (no redirect). Front-/back-channel logout to *other* RPs is not implemented.
+The OP validates the `id_token_hint`'s signature + `iss` (tolerating an expired hint), then **revokes the Prohibitorum session named by the hint's `sid` claim** when the browser making the request is signed in with that session — the user's IdP session is gone. The session cookie is `SameSite=Lax`, so a browser the RP redirects here sends it. A request without that session (for example one sent from the RP's server) revokes nothing and is still redirected. The `post_logout_redirect_uri` must exactly match one of the client's registered `post_logout_redirect_uris`, or the request is rejected directly (no redirect). Front-/back-channel logout to *other* RPs is not implemented.
 
 ### Rate limits (per identity, not per IP)
 
@@ -1125,7 +1127,7 @@ OP endpoints are rate-limited on **identity**, not client IP (client IP is untru
 
 Three coordinated paths:
 
-1. **RP logout (OIDC)**: clear the RP's own session, then 302 to `https://auth.example.com/oidc/logout?id_token_hint=...&post_logout_redirect_uri=https://rp.example.com/`. The `post_logout_redirect_uri` must match a value in `oidc_client.post_logout_redirect_uris`. The Prohibitorum session the hint's `sid` names is revoked, so that account is signed out; other accounts signed in on the same browser stay signed in. The browser is then bounced back.
+1. **RP logout (OIDC)**: clear the RP's own session, then 302 to `https://auth.example.com/oidc/logout?id_token_hint=...&post_logout_redirect_uri=https://rp.example.com/`. The `post_logout_redirect_uri` must match a value in `oidc_client.post_logout_redirect_uris`. The Prohibitorum session the hint's `sid` names is revoked when this browser holds it, so that account is signed out; other accounts signed in on the same browser stay signed in. The browser is then bounced back.
 2. **Prohibitorum-initiated logout**: the user signs out of the Prohibitorum dashboard; Prohibitorum revokes that account's session (other accounts signed in on the same browser stay signed in, unless the user signs out of all of them at once). The RP's session continues until it detects the user is gone: the next refresh-token grant tied to that session fails with `invalid_grant`.
 3. **SAML SLO (Pattern B)**: a signed `LogoutRequest` to `/saml/slo` revokes the bound Prohibitorum session and returns a signed `LogoutResponse`. This is **IdP-local** — it does NOT propagate a front-channel logout to the user's other SPs (coordinated multi-SP sign-out is not implemented). See Pattern B → "Single Logout (SLO)".
 

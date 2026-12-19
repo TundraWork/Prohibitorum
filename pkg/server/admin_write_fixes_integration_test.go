@@ -108,6 +108,45 @@ func TestUpdateOIDCApplicationRejectsBadLaunchUrlWithoutWritingPostgres(t *testi
 	}
 }
 
+// TestUpdateOIDCApplicationRejectsUnusableRedirectURIPostgres: an edit cannot
+// store a redirect or post-logout URI that /authorize could never use
+// (PHB-270); the row keeps its old addresses.
+func TestUpdateOIDCApplicationRejectsUnusableRedirectURIPostgres(t *testing.T) {
+	base := newWriteFixFixture(t)
+	ctx := context.Background()
+	clientID := "redirect-fix-" + writeFixSuffix(t)
+
+	if _, err := base.pool.Exec(ctx, `
+		INSERT INTO oidc_client (client_id, display_name, redirect_uris, allowed_scopes)
+		VALUES ($1, 'Before', ARRAY['https://example.test/callback'], ARRAY['openid'])`, clientID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = base.pool.Exec(context.Background(), `DELETE FROM oidc_client WHERE client_id = $1`, clientID)
+	})
+
+	s := writeFixServer(base)
+	for _, uris := range []string{
+		`"redirectUris":["https://example.test/callback#frag"],"postLogoutRedirectUris":[]`,
+		`"redirectUris":["https://example.test/callback"],"postLogoutRedirectUris":["javascript:alert(1)"]`,
+	} {
+		body := `{"displayName":"After",` + uris + `,"allowedScopes":["openid"],"requireConsent":true,"disabled":false,"requirePkce":true}`
+		rr := httptest.NewRecorder()
+		req := reqWithSession(http.MethodPut, "/api/prohibitorum/oidc-applications/"+clientID, body, "", base.server.sess)
+		s.handleUpdateOIDCApplicationHTTP(rr, withClientID(req, clientID))
+		if rr.Code != http.StatusBadRequest || !bytes.Contains(rr.Body.Bytes(), []byte(`"invalid_redirect_uri"`)) {
+			t.Fatalf("%s: status = %d body %s, want 400 invalid_redirect_uri", uris, rr.Code, rr.Body.String())
+		}
+	}
+	var redirects []string
+	if err := base.pool.QueryRow(ctx, `SELECT redirect_uris FROM oidc_client WHERE client_id = $1`, clientID).Scan(&redirects); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(redirects, []string{"https://example.test/callback"}) {
+		t.Fatalf("redirect_uris = %v, want the stored address kept", redirects)
+	}
+}
+
 // TestUpdateOIDCApplicationAcceptsValidLaunchUrlPostgres is the companion: a
 // valid launchUrl still stores and the response reports it.
 func TestUpdateOIDCApplicationAcceptsValidLaunchUrlPostgres(t *testing.T) {

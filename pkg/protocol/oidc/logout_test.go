@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"prohibitorum/pkg/audit"
+	"prohibitorum/pkg/authn"
 	"prohibitorum/pkg/db"
 	"prohibitorum/pkg/session"
 )
@@ -77,6 +78,16 @@ func logoutReq(query url.Values) *http.Request {
 	return httptest.NewRequest(http.MethodGet, "/oidc/logout?"+query.Encode(), nil)
 }
 
+// logoutReqFrom is logoutReq sent by the browser signed in to account 7 with
+// session sid.
+func logoutReqFrom(query url.Values, sid string) *http.Request {
+	req := logoutReq(query)
+	return req.WithContext(authn.WithSession(req.Context(), &authn.Session{
+		Account: &db.Account{ID: 7},
+		Data:    &authn.SessionData{SessionID: sid, AccountID: 7},
+	}))
+}
+
 const testPostLogout = "https://rp.example.com/loggedout"
 
 // registerPostLogout adds testPostLogout to the harness client's allowlist.
@@ -102,7 +113,7 @@ func TestLogoutValidHintRevokesAndRedirects(t *testing.T) {
 	q.Set("state", "xyz")
 
 	rec := httptest.NewRecorder()
-	h.p.HandleLogout(rec, logoutReq(q))
+	h.p.HandleLogout(rec, logoutReqFrom(q, sid))
 
 	if rec.Code != http.StatusFound {
 		t.Fatalf("want 302, got %d (%s)", rec.Code, rec.Body.String())
@@ -149,7 +160,7 @@ func TestLogoutExpiredHintStillWorks(t *testing.T) {
 	q.Set("post_logout_redirect_uri", testPostLogout)
 
 	rec := httptest.NewRecorder()
-	h.p.HandleLogout(rec, logoutReq(q))
+	h.p.HandleLogout(rec, logoutReqFrom(q, sid))
 
 	if rec.Code != http.StatusFound {
 		t.Fatalf("expired-but-valid hint must work; got %d (%s)", rec.Code, rec.Body.String())
@@ -241,7 +252,7 @@ func TestLogoutInvalidSignatureRejected(t *testing.T) {
 	q.Set("id_token_hint", tampered)
 
 	rec := httptest.NewRecorder()
-	h.p.HandleLogout(rec, logoutReq(q))
+	h.p.HandleLogout(rec, logoutReqFrom(q, sid))
 
 	if rec.Code != http.StatusFound {
 		t.Fatalf("tampered hint must redirect to /error (302), got %d", rec.Code)
@@ -273,7 +284,7 @@ func TestLogoutWrongIssuerRejected(t *testing.T) {
 	q.Set("id_token_hint", tok)
 
 	rec := httptest.NewRecorder()
-	h.p.HandleLogout(rec, logoutReq(q))
+	h.p.HandleLogout(rec, logoutReqFrom(q, sid))
 
 	if rec.Code != http.StatusFound {
 		t.Fatalf("hint with wrong iss must redirect to /error (302), got %d", rec.Code)
@@ -307,7 +318,7 @@ func TestLogout_PATIDTokenHintRevokesNothing(t *testing.T) {
 	q.Set("post_logout_redirect_uri", testPostLogout)
 
 	rec := httptest.NewRecorder()
-	h.p.HandleLogout(rec, logoutReq(q))
+	h.p.HandleLogout(rec, logoutReqFrom(q, sid))
 	if rec.Code != http.StatusFound {
 		t.Fatalf("want 302, got %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -318,4 +329,41 @@ func TestLogout_PATIDTokenHintRevokesNothing(t *testing.T) {
 
 func (fakeSessionQueries) RevokeOtherSessionsByAccount(context.Context, db.RevokeOtherSessionsByAccountParams) error {
 	return nil
+}
+
+// Anyone holding one of the user's ID tokens could end the session from a
+// request without the user's browser (PHB-269): such a request revokes
+// nothing, and still redirects as asked.
+func TestLogoutHintFromAnotherBrowserRevokesNothing(t *testing.T) {
+	for name, req := range map[string]func(url.Values, string) *http.Request{
+		"no session": func(q url.Values, _ string) *http.Request { return logoutReq(q) },
+		"another session of the account": func(q url.Values, _ string) *http.Request {
+			return logoutReqFrom(q, "some-other-sid")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newEndpointHarness(t)
+			sid := h.withSessions(t)
+			h.registerPostLogout(t)
+
+			q := url.Values{}
+			q.Set("id_token_hint", h.mintHint(t, sid, time.Now().Add(-24*time.Hour)))
+			q.Set("post_logout_redirect_uri", testPostLogout)
+			q.Set("state", "xyz")
+			rec := httptest.NewRecorder()
+			h.p.HandleLogout(rec, req(q, sid))
+
+			if loc := rec.Header().Get("Location"); rec.Code != http.StatusFound || !strings.HasPrefix(loc, testPostLogout+"?") {
+				t.Fatalf("want 302 to the post-logout URI, got %d %q", rec.Code, loc)
+			}
+			if !h.sessionLive(t, sid) {
+				t.Fatal("a hint from a browser without its session must not revoke it")
+			}
+			for _, rrec := range h.audit.records {
+				if rrec.Detail["reason"] == "logout" {
+					t.Fatal("nothing was signed out, so nothing is audited")
+				}
+			}
+		})
+	}
 }

@@ -384,7 +384,7 @@ func decodeRedirectLogoutRequest(q redirectQuery, out *crewjam.LogoutRequest) (*
 
 // decodePostLogoutRequest decodes a HTTP-POST binding LogoutRequest:
 // r.FormValue("SAMLRequest") → base64.StdEncoding (NO inflate) → parseXMLSecure
-// → xml.Unmarshal. Returns the parsed root element, which the POST binding's
+// → unmarshalSigned. Returns the parsed root element, which the POST binding's
 // ENVELOPED signature is verified against.
 func decodePostLogoutRequest(r *http.Request, out *crewjam.LogoutRequest) (*etree.Element, error) {
 	samlRequest := r.FormValue("SAMLRequest")
@@ -409,7 +409,7 @@ func parseLogoutRequestXML(raw []byte, out *crewjam.LogoutRequest) (*etree.Eleme
 	if serr != nil {
 		return nil, serr
 	}
-	if uerr := xml.Unmarshal(raw, out); uerr != nil {
+	if uerr := unmarshalSigned(raw, out); uerr != nil {
 		return nil, uerr
 	}
 	if out.ID == "" {

@@ -124,7 +124,7 @@ func TestMintedIDTokenCarriesCurrentIdentities(t *testing.T) {
 	scope := []string{"openid", "identity:vrchat"}
 	mint := func() map[string]any {
 		t.Helper()
-		_, idToken, err := h.p.mintAccessAndIDTokens(ctx, acct, client, "", "sid", "", []string{"webauthn"}, scope, nil, time.Now(), time.Now())
+		_, idToken, err := h.p.mintAccessAndIDTokens(ctx, acct, client, "", "sid", "", []string{"webauthn"}, scope, nil, time.Now(), time.Now(), "")
 		if err != nil {
 			t.Fatalf("mint: %v", err)
 		}
@@ -144,7 +144,7 @@ func TestMintedIDTokenCarriesCurrentIdentities(t *testing.T) {
 		t.Fatalf("identities after linking = %#v", got)
 	}
 	h.q.identitiesErr = errors.New("database unavailable")
-	if _, _, err := h.p.mintAccessAndIDTokens(ctx, acct, client, "", "sid", "", nil, scope, nil, time.Now(), time.Now()); err == nil {
+	if _, _, err := h.p.mintAccessAndIDTokens(ctx, acct, client, "", "sid", "", nil, scope, nil, time.Now(), time.Now(), ""); err == nil {
 		t.Fatal("mint succeeded although the identity read failed")
 	}
 }
