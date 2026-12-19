@@ -392,6 +392,16 @@ msgid "error.pixabay_key_required"
 msgstr "使用 Pixabay 图片需要 API 密钥。"
 
 #. js-lingui-explicit-id
+#: src/api/errors.ts
+msgid "error.invalid_redirect_uri"
+msgstr "重定向地址无法登记。地址须为完整地址，且不能包含片段、用户信息或通配符。"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/oidc-applications/oidc-validation.ts
+msgid "admin.oidc-apps.uri.fragment"
+msgstr "重定向地址不能包含片段（# 及其后的部分）。"
+
+#. js-lingui-explicit-id
 #: src/pages/admin/oidc-applications/oidc-validation.ts
 msgid "admin.oidc-apps.scope.offline-access"
 msgstr "刷新令牌，用于保持客户端的登录状态。"
@@ -7145,6 +7155,11 @@ msgstr "恢复码"
 #: src/components/custom/PasswordTotpStepHeader.tsx
 msgid "enroll.password_totp.steps.codes"
 msgstr "恢复码"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/oidc-applications/oidc-validation.ts
+msgid "admin.oidc-apps.uri.wildcard"
+msgstr "重定向地址按原样精确匹配，不支持通配符 *。"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/oidc-applications/SignInFields.tsx

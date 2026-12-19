@@ -121,6 +121,18 @@ describe("address list", () => {
     });
   });
 
+  it("refuses a fragment or a wildcard host, which the server refuses", () => {
+    for (const row of ["https://a.example/cb#frag", "https://a.example/cb#"]) {
+      expect(uriListProblem([row])?.message.id).toBe(
+        "admin.oidc-apps.uri.fragment",
+      );
+    }
+    expect(uriListProblem(["https://*.example.com/cb"])?.message.id).toBe(
+      "admin.oidc-apps.uri.wildcard",
+    );
+    expect(uriListProblem(["https://a.example/cb?x=*"])).toBeUndefined();
+  });
+
   it("refuses the same address twice, naming the later row", () => {
     expect(
       uriListProblem([

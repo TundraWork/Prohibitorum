@@ -400,6 +400,9 @@ To keep a confidential client relaxed across updates, pass
 			if len(updClientRedirectURIs) == 0 {
 				log.Fatalf("at least one --redirect-uri is required (full-replace update)")
 			}
+			if err := oidc.ValidateRedirectURIs(append(append([]string{}, updClientRedirectURIs...), updClientPostLogout...)); err != nil {
+				log.Fatalf("oidc-client update: %v", err)
+			}
 			// Refuse here rather than letting the DB CHECK reject the write:
 			// the operator gets a clear message and the client keeps its row.
 			existing, err := q.GetOIDCClientAny(ctx, updClientID)

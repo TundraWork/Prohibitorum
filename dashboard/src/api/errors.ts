@@ -488,6 +488,11 @@ const errorMessages: Readonly<Record<string, MessageDescriptor>> = {
     id: "error.oidc_client_already_exists",
     message: "That Client ID is already in use.",
   }),
+  invalid_redirect_uri: msg({
+    id: "error.invalid_redirect_uri",
+    message:
+      "A redirect address cannot be registered. Addresses must be absolute and cannot contain a fragment, user information or a wildcard.",
+  }),
   forward_auth_host_taken: msg({
     id: "error.forward_auth_host_taken",
     message: "Another forward-auth application already uses this hostname.",

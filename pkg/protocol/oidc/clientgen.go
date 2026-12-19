@@ -43,6 +43,12 @@ func BuildClientParams(opts ClientOptions) (db.InsertOIDCClientParams, string, e
 	if len(opts.RedirectURIs) == 0 {
 		return db.InsertOIDCClientParams{}, "", errors.New("at least one redirect-uri is required")
 	}
+	if err := ValidateRedirectURIs(opts.RedirectURIs); err != nil {
+		return db.InsertOIDCClientParams{}, "", err
+	}
+	if err := ValidateRedirectURIs(opts.PostLogoutRedirectURIs); err != nil {
+		return db.InsertOIDCClientParams{}, "", err
+	}
 	// A public client's only code protection is PKCE, so opting out is not a
 	// configuration error the DB CHECK should have to catch: refuse it where
 	// both the CLI and the admin API create path meet.

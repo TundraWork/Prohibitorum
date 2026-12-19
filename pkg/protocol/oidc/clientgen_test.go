@@ -2,6 +2,7 @@ package oidc
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"prohibitorum/pkg/credential/password"
@@ -173,5 +174,18 @@ func TestClientGenSecretsAreUnique(t *testing.T) {
 	}
 	if s1 == s2 {
 		t.Fatal("expected two confidential builds to produce different secrets")
+	}
+}
+
+// Every create path (CLI, admin API, forward-auth) refuses a redirect or
+// post-logout URI that cannot work (PHB-270).
+func TestClientGenRefusesUnusableRedirectURIs(t *testing.T) {
+	for name, opts := range map[string]ClientOptions{
+		"redirect":    {ClientID: "c", RedirectURIs: []string{"https://rp.example.com/cb#frag"}, RequirePKCE: true},
+		"post-logout": {ClientID: "c", RedirectURIs: []string{"https://rp.example.com/cb"}, PostLogoutRedirectURIs: []string{"javascript:alert(1)"}, RequirePKCE: true},
+	} {
+		if _, _, err := BuildClientParams(opts); !errors.Is(err, ErrInvalidRedirectURI) {
+			t.Errorf("%s: err = %v, want ErrInvalidRedirectURI", name, err)
+		}
 	}
 }
