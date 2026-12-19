@@ -768,19 +768,21 @@ https://idp.example.com/enroll/<token>
 #    also offers local credentials (passkey / password+TOTP) when the invite
 #    is not provider-bound.
 
-# 3. User picks a provider; the page submits a form (POST) to
-#    /api/prohibitorum/enrollments/<token>/start-federation?provider=<slug>
-#    A GET is not routed and a cross-site POST is refused (403
-#    cross_origin_request), so a link alone cannot start the flow in
-#    someone else's browser.
-curl -i -X POST "https://idp.example.com/api/prohibitorum/enrollments/<token>/start-federation?provider=google"
-# 302 Found
-# Referrer-Policy: no-referrer
-# Location: https://accounts.google.com/o/oauth2/v2/auth?...
+# 3. User picks a provider; the page POSTs to
+#    /api/prohibitorum/enrollments/<token>/start-federation and loads the
+#    address it answers. A GET is not routed and a cross-site POST is
+#    refused (403 cross_origin_request), so a link alone cannot start the
+#    flow in someone else's browser.
+curl -i -X POST "https://idp.example.com/api/prohibitorum/enrollments/<token>/start-federation" \
+  -H 'Content-Type: application/json' -d '{"provider":"google","returnTo":"/me"}'
+# 200 OK
+# Set-Cookie: __Host-prohibitorum_fed_state=...
+# {"redirect":"https://accounts.google.com/o/oauth2/v2/auth?..."}
 #
-# The Referrer-Policy header keeps the invite token out of the
-# upstream's referrer log (defense in depth — the token is also
-# short-TTL and single-use by atomic ConsumeInviteEnrollment).
+# The enrollment page is served with Referrer-Policy: no-referrer, which
+# keeps the invite token out of the upstream's referrer log (defense in
+# depth — the token is also short-TTL and single-use by atomic
+# ConsumeInviteEnrollment).
 
 # 4. After Google sign-in completes, callback to:
 #    /api/prohibitorum/auth/federation/google/callback?code=...&state=...&iss=...
@@ -804,7 +806,8 @@ Failure modes (each returns `403 invite_required` with no upstream hop — the f
 ```bash
 # Token is unknown / consumed / expired / wrong-intent / non-federated
 # (intent=invite, no provider given, and no expected_upstream_idp_slug):
-curl -i -X POST "https://idp.example.com/api/prohibitorum/enrollments/already-redeemed-token/start-federation?provider=google"
+curl -i -X POST "https://idp.example.com/api/prohibitorum/enrollments/already-redeemed-token/start-federation" \
+  -H 'Content-Type: application/json' -d '{"provider":"google"}'
 # 403 { "code": "invite_required" }
 ```
 

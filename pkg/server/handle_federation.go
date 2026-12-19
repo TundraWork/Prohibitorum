@@ -31,8 +31,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"time"
 	"regexp"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/sirupsen/logrus"

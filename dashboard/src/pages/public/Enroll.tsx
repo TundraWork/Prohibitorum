@@ -15,6 +15,7 @@ import { ApiError, isCancellation } from "@/api/errors";
 import {
   enrollPasskeyMutationOptions,
   enrollPasswordTotpMutationOptions,
+  startInviteFederationMutationOptions,
 } from "@/api/mutations";
 import {
   browserAccountsQueryOptions,
@@ -83,11 +84,6 @@ const displayNameInvalid = msg({
   message: "Enter a display name of 1–128 characters.",
 });
 
-function enrollmentAddress(token: string, slug: string): string {
-  const query = new URLSearchParams({ provider: slug });
-  return `/api/prohibitorum/enrollments/${encodeURIComponent(token)}/start-federation?${query}`;
-}
-
 /**
  * Creating an account from an enrollment link, or setting up a new sign-in
  * for the account a reset names. The first step says what the link is for,
@@ -129,6 +125,12 @@ export function EnrollPage() {
         failedField(error) !== undefined,
     ),
   );
+  // The provider's address comes from a request, which binds the upstream
+  // sign-in to this browser.
+  const startFederation = useMutation(
+    startInviteFederationMutationOptions(token),
+  );
+  const federationAddress = (slug: string) => startFederation.mutateAsync(slug);
   const [mode, setMode] = useState<"choose" | "password-totp">("choose");
   // Kept across leaving and coming back to the password setup, so the
   // authenticator the reader already added still matches.
@@ -322,7 +324,7 @@ export function EnrollPage() {
                 boundProvider && !verified ? (
                   <ProviderGrid
                     providers={[boundProvider]}
-                    href={(provider) => enrollmentAddress(token, provider.slug)}
+                    href={(provider) => federationAddress(provider.slug)}
                     onLeavingChange={setFederating}
                   />
                 ) : (
@@ -363,8 +365,9 @@ export function EnrollPage() {
                           onClick={() => {
                             if (busy) return;
                             setChangingProfile(true);
-                            loadDocument(
-                              enrollmentAddress(token, verified.providerSlug),
+                            federationAddress(verified.providerSlug).then(
+                              loadDocument,
+                              () => setChangingProfile(false),
                             );
                           }}
                           variant="ghost"
@@ -388,9 +391,7 @@ export function EnrollPage() {
                         />
                         <ProviderGrid
                           providers={preview.providers}
-                          href={(provider) =>
-                            enrollmentAddress(token, provider.slug)
-                          }
+                          href={(provider) => federationAddress(provider.slug)}
                           disabled={passkeyPending}
                           onLeavingChange={setFederating}
                         />

@@ -14,8 +14,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -124,26 +126,54 @@ func (f *fakeFedQueries) AttachInviteIdentity(_ context.Context, arg db.AttachIn
 // invitee-chosen provider query parameter ("" omits it).
 func (h *fedTestHarness) driveStartFederation(t *testing.T, token, returnTo string, selectedSlug ...string) (string, *http.Response) {
 	t.Helper()
-	q := url.Values{}
+	body := map[string]string{}
 	if returnTo != "" {
-		q.Set("return_to", returnTo)
+		body["returnTo"] = returnTo
 	}
 	if len(selectedSlug) > 0 && selectedSlug[0] != "" {
-		q.Set("provider", selectedSlug[0])
+		body["provider"] = selectedSlug[0]
 	}
+	raw, _ := json.Marshal(body)
 	u := h.srvTS.URL + "/api/prohibitorum/enrollments/" + token + "/start-federation"
-	if len(q) > 0 {
-		u += "?" + q.Encode()
-	}
-	resp, err := h.client.Post(u, "", nil)
+	resp, err := h.client.Post(u, "application/json", bytes.NewReader(raw))
 	if err != nil {
 		t.Fatalf("POST %s: %v", u, err)
 	}
-	t.Cleanup(func() { _ = resp.Body.Close() })
-	if resp.StatusCode != http.StatusFound {
+	answer, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(answer))
+	if resp.StatusCode != http.StatusOK {
 		return "", resp
 	}
-	return resp.Header.Get("Location"), resp
+	var out struct {
+		Redirect string `json:"redirect"`
+	}
+	if err := json.Unmarshal(answer, &out); err != nil {
+		t.Fatalf("start-federation answer %s: %v", answer, err)
+	}
+	return out.Redirect, resp
+}
+
+// expectStartFederationError asserts start-federation answered with the
+// error code want.
+func expectStartFederationError(t *testing.T, resp *http.Response, want string) {
+	t.Helper()
+	startFederationErrorDetails(t, resp, want)
+}
+
+// startFederationErrorDetails asserts the error code want and returns the
+// error's details.
+func startFederationErrorDetails(t *testing.T, resp *http.Response, want string) map[string]any {
+	t.Helper()
+	var out struct {
+		Code    string         `json:"code"`
+		Details map[string]any `json:"details"`
+	}
+	answer, _ := io.ReadAll(resp.Body)
+	if err := json.Unmarshal(answer, &out); err != nil || resp.StatusCode < 400 || out.Code != want {
+		t.Fatalf("start-federation: status %d body %s, want error %s", resp.StatusCode, answer, want)
+	}
+	return out.Details
 }
 
 // newInviteTestServer wraps newFederationTestServer, then additionally
@@ -196,15 +226,12 @@ func TestEnrollmentStartFederation_HappyPath(t *testing.T) {
 	h.q.seedEnrollment(validInvite("tok-happy", h.idp.Slug))
 
 	loc, resp := h.driveStartFederation(t, "tok-happy", "/me")
-	if resp.StatusCode != http.StatusFound {
+	if resp.StatusCode != http.StatusOK {
 		body, _ := readAll(resp.Body)
-		t.Fatalf("status: want 302, got %d (body=%s)", resp.StatusCode, body)
+		t.Fatalf("status: want 200, got %d (body=%s)", resp.StatusCode, body)
 	}
 	if !strings.HasPrefix(loc, h.opTS.URL+"/authorize") {
-		t.Errorf("Location: want prefix %q, got %q", h.opTS.URL+"/authorize", loc)
-	}
-	if got := resp.Header.Get("Referrer-Policy"); got != "no-referrer" {
-		t.Errorf("Referrer-Policy: want no-referrer, got %q", got)
+		t.Errorf("redirect: want prefix %q, got %q", h.opTS.URL+"/authorize", loc)
 	}
 
 	// State must live under LoginKey with EnrollmentToken set.
@@ -238,13 +265,7 @@ func TestEnrollmentStartFederation_UnknownToken(t *testing.T) {
 
 	_, resp := h.driveStartFederation(t, "no-such-token", "/me")
 	// Browser-navigated error path now redirects to SPA /error page.
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("status: want 302, got %d", resp.StatusCode)
-	}
-	loc := resp.Header.Get("Location")
-	if !strings.HasPrefix(loc, "/error?error=invite_required&ref=") {
-		t.Errorf("Location: want /error?error=invite_required&ref=…, got %q", loc)
-	}
+	expectStartFederationError(t, resp, "invite_required")
 }
 
 func TestEnrollmentStartFederation_ConsumedToken(t *testing.T) {
@@ -254,13 +275,7 @@ func TestEnrollmentStartFederation_ConsumedToken(t *testing.T) {
 	h.q.seedEnrollment(enr)
 
 	_, resp := h.driveStartFederation(t, "tok-consumed", "/me")
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("status: want 302, got %d", resp.StatusCode)
-	}
-	loc := resp.Header.Get("Location")
-	if !strings.HasPrefix(loc, "/error?error=invite_required&ref=") {
-		t.Errorf("Location: want /error?error=invite_required&ref=…, got %q", loc)
-	}
+	expectStartFederationError(t, resp, "invite_required")
 }
 
 func TestEnrollmentStartFederation_ExpiredToken(t *testing.T) {
@@ -270,13 +285,7 @@ func TestEnrollmentStartFederation_ExpiredToken(t *testing.T) {
 	h.q.seedEnrollment(enr)
 
 	_, resp := h.driveStartFederation(t, "tok-expired", "/me")
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("status: want 302, got %d", resp.StatusCode)
-	}
-	loc := resp.Header.Get("Location")
-	if !strings.HasPrefix(loc, "/error?error=invite_required&ref=") {
-		t.Errorf("Location: want /error?error=invite_required&ref=…, got %q", loc)
-	}
+	expectStartFederationError(t, resp, "invite_required")
 }
 
 func TestEnrollmentStartFederation_NonFederationIntent(t *testing.T) {
@@ -286,13 +295,7 @@ func TestEnrollmentStartFederation_NonFederationIntent(t *testing.T) {
 	h.q.seedEnrollment(enr)
 
 	_, resp := h.driveStartFederation(t, "tok-bootstrap", "/me")
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("status: want 302, got %d", resp.StatusCode)
-	}
-	loc := resp.Header.Get("Location")
-	if !strings.HasPrefix(loc, "/error?error=invite_required&ref=") {
-		t.Errorf("Location: want /error?error=invite_required&ref=…, got %q", loc)
-	}
+	expectStartFederationError(t, resp, "invite_required")
 }
 
 func TestEnrollmentStartFederation_NoSlugBinding(t *testing.T) {
@@ -302,13 +305,7 @@ func TestEnrollmentStartFederation_NoSlugBinding(t *testing.T) {
 	h.q.seedEnrollment(enr)
 
 	_, resp := h.driveStartFederation(t, "tok-no-slug", "/me")
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("status: want 302, got %d", resp.StatusCode)
-	}
-	loc := resp.Header.Get("Location")
-	if !strings.HasPrefix(loc, "/error?error=invite_required&ref=") {
-		t.Errorf("Location: want /error?error=invite_required&ref=…, got %q", loc)
-	}
+	expectStartFederationError(t, resp, "invite_required")
 }
 
 func TestEnrollmentStartFederation_InvalidReturnTo(t *testing.T) {
@@ -316,13 +313,7 @@ func TestEnrollmentStartFederation_InvalidReturnTo(t *testing.T) {
 	h.q.seedEnrollment(validInvite("tok-rt", h.idp.Slug))
 
 	_, resp := h.driveStartFederation(t, "tok-rt", "https://evil.example.com")
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("status: want 302, got %d", resp.StatusCode)
-	}
-	loc := resp.Header.Get("Location")
-	if !strings.HasPrefix(loc, "/error?error=invalid_return_to&ref=") {
-		t.Errorf("Location: want /error?error=invalid_return_to&ref=…, got %q", loc)
-	}
+	expectStartFederationError(t, resp, "invalid_return_to")
 }
 
 func TestEnrollmentStartFederation_FullFlow_RedeemsInvite(t *testing.T) {
@@ -336,7 +327,7 @@ func TestEnrollmentStartFederation_FullFlow_RedeemsInvite(t *testing.T) {
 
 	// Step 1: /start-federation → 302 to /authorize.
 	loc, resp := h.driveStartFederation(t, "tok-full", "/me")
-	if resp.StatusCode != http.StatusFound {
+	if resp.StatusCode != http.StatusOK {
 		body, _ := readAll(resp.Body)
 		t.Fatalf("start-federation: want 302, got %d (body=%s)", resp.StatusCode, body)
 	}
@@ -430,8 +421,8 @@ func TestEnrollmentStartFederation_SteamFullHTTPFlow(t *testing.T) {
 	h.s.federationService.SetAvatarManager(avatars)
 
 	loc, resp := h.driveStartFederation(t, "tok-steam", "/me")
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("start status = %d, want 302", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start status = %d, want 200", resp.StatusCode)
 	}
 	actionURL, err := url.Parse(loc)
 	if err != nil {
@@ -494,8 +485,8 @@ func seedProviderWithMode(t *testing.T, h *fedTestHarness, slug, mode string) st
 func (h *fedTestHarness) redeemInvite(t *testing.T, token, callbackSlug string, selectedSlug ...string) *http.Response {
 	t.Helper()
 	loc, resp := h.driveStartFederation(t, token, "/me", selectedSlug...)
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("start-federation: status %d, want 302", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start-federation: status %d, want 200", resp.StatusCode)
 	}
 	if strings.HasPrefix(loc, "/error") {
 		t.Fatalf("start-federation refused the invite: %s", loc)
@@ -586,8 +577,8 @@ func TestEnrollmentStartFederation_UnboundInviteWithProviderStarts(t *testing.T)
 	seedUnboundInvite(t, h, "tok-pick")
 
 	loc, resp := h.driveStartFederation(t, "tok-pick", "/me", h.idp.Slug)
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("start status = %d, want 302", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start status = %d, want 200", resp.StatusCode)
 	}
 	if !strings.HasPrefix(loc, "/federation/flow/") && !strings.HasPrefix(loc, h.opTS.URL) {
 		t.Fatalf("location = %q, want a federation flow or upstream redirect", loc)
@@ -609,10 +600,7 @@ func TestEnrollmentStartFederation_UnboundInviteWithoutProviderRejected(t *testi
 	seedUnboundInvite(t, h, "tok-noslug-arg")
 
 	_, resp := h.driveStartFederation(t, "tok-noslug-arg", "/me")
-	loc := resp.Header.Get("Location")
-	if !strings.HasPrefix(loc, "/error?error=invite_required&ref=") {
-		t.Errorf("Location: want /error?error=invite_required&ref=…, got %q", loc)
-	}
+	expectStartFederationError(t, resp, "invite_required")
 }
 
 func TestEnrollmentStartFederation_BoundInviteWithDifferingProviderRejected(t *testing.T) {
@@ -621,12 +609,8 @@ func TestEnrollmentStartFederation_BoundInviteWithDifferingProviderRejected(t *t
 	seedProviderWithMode(t, h, "some-other-idp", fedoidc.ModeInviteOnly)
 
 	_, resp := h.driveStartFederation(t, "tok-mismatch", "/me", "some-other-idp")
-	loc := resp.Header.Get("Location")
-	if !strings.HasPrefix(loc, "/error?error=federation_invite_provider_mismatch&ref=") {
-		t.Errorf("Location: want provider-mismatch error, got %q", loc)
-	}
-	if !strings.Contains(loc, "federation=some-other-idp") || strings.Contains(loc, "federationName=") {
-		t.Errorf("Location must name the selected provider by slug only, got %q", loc)
+	if details := startFederationErrorDetails(t, resp, "federation_invite_provider_mismatch"); details["federation"] != "some-other-idp" {
+		t.Errorf("error details must name the selected provider, got %v", details)
 	}
 	assertAuditReason(t, h.q, "invite_slug_mismatch")
 }
@@ -636,12 +620,8 @@ func TestEnrollmentStartFederation_MismatchSurvivesSelectedProviderLookupFailure
 	h.q.seedEnrollment(validInvite("tok-mismatch-unknown", h.idp.Slug))
 
 	_, resp := h.driveStartFederation(t, "tok-mismatch-unknown", "/me", "missing-idp")
-	loc := resp.Header.Get("Location")
-	if !strings.HasPrefix(loc, "/error?error=federation_invite_provider_mismatch&ref=") {
-		t.Errorf("Location: want provider-mismatch error, got %q", loc)
-	}
-	if strings.Contains(loc, "federation=") || strings.Contains(loc, "federationName=") {
-		t.Errorf("Location must omit an unavailable provider, got %q", loc)
+	if details := startFederationErrorDetails(t, resp, "federation_invite_provider_mismatch"); details["federation"] != nil || details["federationName"] != nil {
+		t.Errorf("error details must omit an unavailable provider, got %v", details)
 	}
 	assertAuditReason(t, h.q, "invite_slug_mismatch")
 }
@@ -651,8 +631,8 @@ func TestEnrollmentStartFederation_BoundInviteWithoutProviderStillStarts(t *test
 	h.q.seedEnrollment(validInvite("tok-bound", h.idp.Slug))
 
 	loc, resp := h.driveStartFederation(t, "tok-bound", "/me")
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("start status = %d, want 302", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start status = %d, want 200", resp.StatusCode)
 	}
 	if !strings.HasPrefix(loc, "/federation/flow/") && !strings.HasPrefix(loc, h.opTS.URL) {
 		t.Fatalf("location = %q, want a federation flow or upstream redirect", loc)
@@ -667,10 +647,7 @@ func TestEnrollmentStartFederation_LinkOnlyProviderRejected(t *testing.T) {
 	seedUnboundInvite(t, h, "tok-linkonly")
 
 	_, resp := h.driveStartFederation(t, "tok-linkonly", "/me", "link-only-idp")
-	loc := resp.Header.Get("Location")
-	if !strings.HasPrefix(loc, "/error?error=invite_required&ref=") {
-		t.Errorf("Location: want /error?error=invite_required&ref=…, got %q", loc)
-	}
+	expectStartFederationError(t, resp, "invite_required")
 	assertAuditReason(t, h.q, "link_only_provision_denied")
 }
 
@@ -698,8 +675,8 @@ func assertAuditReason(t *testing.T, q *fakeFedQueries, reason string) {
 func fullInviteFlowGrantCookie(t *testing.T, h *fedTestHarness, token string) string {
 	t.Helper()
 	loc, resp := h.driveStartFederation(t, token, "/me")
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("start status = %d, want 302", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start status = %d, want 200", resp.StatusCode)
 	}
 	code, state, iss := driveAuthorize(t, loc)
 	q := url.Values{"code": {code}, "state": {state}, "iss": {iss}}

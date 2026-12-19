@@ -917,6 +917,35 @@ export async function beginIdentityLink(
   return redirect;
 }
 
+/**
+ * Starts verifying an upstream identity for an invitation. The answer is the
+ * provider's address, which the page loads; the provider returns the browser
+ * to the enrollment page, which only this browser can then finish with the
+ * verified identity.
+ */
+export async function startInviteFederation(
+  token: string,
+  provider: string,
+): Promise<string> {
+  const { redirect } = await requireJsonData(
+    client.POST("/api/prohibitorum/enrollments/{token}/start-federation", {
+      params: { path: { token } },
+      body: { provider },
+    }),
+  );
+  return redirect;
+}
+
+/** startInviteFederation as a mutation, so a refusal reaches the reporter. */
+export function startInviteFederationMutationOptions(token: string) {
+  return mutationOptions({
+    retry: false,
+    gcTime: 0,
+    meta: { errorScope: "federation" },
+    mutationFn: (provider: string) => startInviteFederation(token, provider),
+  });
+}
+
 /* --------------------------------------------------------------- tokens -- */
 
 export type CreateTokenInput =

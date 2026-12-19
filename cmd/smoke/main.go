@@ -1347,19 +1347,20 @@ func main() {
 	if err != nil {
 		log.Fatalf("invite client: %v", err)
 	}
-	// start-federation is a POST the enrollment page submits: a link (GET)
-	// starts nothing, and a cross-site form post is refused (PHB-207).
+	// start-federation is a same-origin JSON POST from the enrollment page:
+	// a link (GET) starts nothing, and a cross-site POST is refused (PHB-207).
 	{
-		startPath := fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", inviteToken)
+		startPath := fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation", inviteToken)
 		if resp, err := inviteClient.getRaw(startPath); err != nil || resp.StatusCode != http.StatusMethodNotAllowed {
 			log.Fatalf("GET start-federation: want 405, got %v %v", resp, err)
 		} else {
 			resp.Body.Close()
 		}
-		req, err := http.NewRequest(http.MethodPost, inviteClient.base+startPath, nil)
+		req, err := http.NewRequest(http.MethodPost, inviteClient.base+startPath, strings.NewReader(`{"returnTo":"/me"}`))
 		if err != nil {
 			log.Fatalf("cross-site start-federation: %v", err)
 		}
+		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Sec-Fetch-Site", "cross-site")
 		resp, err := inviteClient.hc.Do(req)
 		if err != nil || resp.StatusCode != http.StatusForbidden {
@@ -1368,7 +1369,7 @@ func main() {
 		resp.Body.Close()
 		log.Printf("  start-federation: GET 405, cross-site POST 403 ✓")
 	}
-	inviteAuthorizeURL, err := inviteClient.postRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", inviteToken))
+	inviteAuthorizeURL, err := inviteClient.startInviteFederation(inviteToken, "")
 	if err != nil {
 		log.Fatalf("/start-federation: %v", err)
 	}
@@ -1408,7 +1409,7 @@ func main() {
 			log.Fatalf("seed decline invite: %v", err)
 		}
 		opSrv.SetClaims(declineSub, "invite-redeemer-3@example.com", true, declineUsername, "Third Redeemer")
-		declineAuthorize, err := declineClient.postRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", declineToken))
+		declineAuthorize, err := declineClient.startInviteFederation(declineToken, "")
 		if err != nil {
 			log.Fatalf("decline start-federation: %v", err)
 		}
@@ -1577,13 +1578,13 @@ func main() {
 	}
 	log.Printf("  invite_only provider re-login signed the bound user in ✓")
 
-	step(fmt.Sprintf("federation %d/%d — negative: consumed token rejected → 302 /error?error=invite_required", 29, nFederation))
+	step(fmt.Sprintf("federation %d/%d — negative: consumed token rejected → invite_required", 29, nFederation))
 	negInvite1, _ := newFederationClient(*baseURL)
 	if err := expectInviteStartFederationError(negInvite1, *baseURL, inviteToken,
 		"invite_required"); err != nil {
 		log.Fatalf("negative consumed-token: %v", err)
 	}
-	log.Printf("  /start-federation consumed → 302 /error?error=invite_required ✓")
+	log.Printf("  /start-federation consumed → invite_required ✓")
 
 	step(fmt.Sprintf("federation %d/%d — negative: expired token rejected", 30, nFederation))
 	const expiredToken = "invite-token-smoke-expired-001"
@@ -1595,7 +1596,7 @@ func main() {
 		"invite_required"); err != nil {
 		log.Fatalf("negative expired-token: %v", err)
 	}
-	log.Printf("  /start-federation expired → 302 /error?error=invite_required ✓")
+	log.Printf("  /start-federation expired → invite_required ✓")
 
 	step(fmt.Sprintf("federation %d/%d — unbound invite: invitee picks the provider via ?provider=…", 31, nFederation))
 	const unboundToken = "invite-token-smoke-unbound-001"
@@ -1609,7 +1610,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("unbound client: %v", err)
 	}
-	unboundAuthorize, err := unboundClient.postRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?provider=mockop-invite&return_to=/me", unboundToken))
+	unboundAuthorize, err := unboundClient.startInviteFederation(unboundToken, "mockop-invite")
 	if err != nil {
 		log.Fatalf("unbound start-federation: %v", err)
 	}
@@ -1665,7 +1666,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("api invite client: %v", err)
 	}
-	apiInviteAuthorize, err := apiInviteClient.postRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?provider=mockop-invite&return_to=/me", apiInviteToken))
+	apiInviteAuthorize, err := apiInviteClient.startInviteFederation(apiInviteToken, "mockop-invite")
 	if err != nil {
 		log.Fatalf("api invite start-federation: %v", err)
 	}
@@ -1699,7 +1700,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("collision client: %v", err)
 	}
-	collAuthorize, err := collClient.postRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", collToken))
+	collAuthorize, err := collClient.startInviteFederation(collToken, "")
 	if err != nil {
 		log.Fatalf("collision start-federation: %v", err)
 	}
@@ -1959,7 +1960,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		rlAuthorize, err := rlClient.postRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", requireLocalToken))
+		rlAuthorize, err := rlClient.startInviteFederation(requireLocalToken, "")
 		if err != nil {
 			log.Fatalf("requireLocal start-federation: %v", err)
 		}
@@ -8822,27 +8823,24 @@ func (c *client) getRedirect(path string) (string, error) {
 	return loc, nil
 }
 
-// postRedirect POSTs an empty form to path, as the enrollment page's provider
-// button does, and returns the 302 Location.
-func (c *client) postRedirect(path string) (string, error) {
-	req, err := http.NewRequest(http.MethodPost, c.base+path, nil)
-	if err != nil {
+// startInviteFederation starts verifying an upstream identity for the
+// invitation token, as the enrollment page does, and returns the address the
+// page loads next. provider "" lets a provider-bound invitation pick its own.
+func (c *client) startInviteFederation(token, provider string) (string, error) {
+	body := map[string]string{"returnTo": "/me"}
+	if provider != "" {
+		body["provider"] = provider
+	}
+	var out struct {
+		Redirect string `json:"redirect"`
+	}
+	if err := c.postJSON("/api/prohibitorum/enrollments/"+url.PathEscape(token)+"/start-federation", body, &out); err != nil {
 		return "", err
 	}
-	resp, err := c.hc.Do(req)
-	if err != nil {
-		return "", err
+	if out.Redirect == "" {
+		return "", errors.New("start-federation answered no redirect")
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusFound {
-		return "", fmt.Errorf("POST %s: want 302, got %d (%s)", path, resp.StatusCode, string(body))
-	}
-	loc := resp.Header.Get("Location")
-	if loc == "" {
-		return "", fmt.Errorf("POST %s: 302 with empty Location", path)
-	}
-	return loc, nil
+	return out.Redirect, nil
 }
 
 // beginLink starts linking the provider slug to the signed-in account and
@@ -9675,37 +9673,27 @@ func verifyInviteOnlyRedemption(token, username, upstreamSub string, idpID int64
 }
 
 // expectInviteStartFederationError drives
-// POST /api/prohibitorum/enrollments/{token}/start-federation and asserts the
-// response is 302 to /error?error=<wantCode>. The backend now redirects
-// browser-navigated error paths to the SPA /error page instead of returning
-// a JSON body. Used for the invite_only negative cases (consumed/expired
-// token) where BeginInviteRedemption rejects before any upstream hop.
+// POST /api/prohibitorum/enrollments/{token}/start-federation and asserts it
+// answers with the error code wantCode. Used for the invite_only negative
+// cases (consumed/expired token) where BeginInvite rejects before any
+// upstream hop.
 func expectInviteStartFederationError(c *client, baseURL, token string, wantCode string) error {
-	path := fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", token)
-	req, err := http.NewRequest(http.MethodPost, c.base+path, nil)
+	req, err := http.NewRequest(http.MethodPost, c.base+"/api/prohibitorum/enrollments/"+url.PathEscape(token)+"/start-federation", strings.NewReader(`{"returnTo":"/me"}`))
 	if err != nil {
 		return fmt.Errorf("start-federation: build request: %w", err)
 	}
-	noFollow := &http.Client{
-		Jar:     c.jar,
-		Timeout: 10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := noFollow.Do(req)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("start-federation: %w", err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusFound {
-		return fmt.Errorf("/start-federation status: want 302, got %d (body=%s)", resp.StatusCode, string(body))
+	var out struct {
+		Code string `json:"code"`
 	}
-	loc := resp.Header.Get("Location")
-	wantPrefix := "/error?error=" + wantCode
-	if !strings.HasPrefix(loc, wantPrefix) {
-		return fmt.Errorf("/start-federation Location: want prefix %q, got %q", wantPrefix, loc)
+	if err := json.Unmarshal(body, &out); err != nil || resp.StatusCode < 400 || out.Code != wantCode {
+		return fmt.Errorf("/start-federation: want error %s, got %d (body=%s)", wantCode, resp.StatusCode, string(body))
 	}
 	return nil
 }

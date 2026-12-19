@@ -42,7 +42,7 @@ func TestInviteIdentityClaimableOnlyByVerifyingBrowser(t *testing.T) {
 			victimJar, _ := cookiejar.New(nil)
 			h.client.Jar = victimJar
 			loc, resp := h.driveStartFederation(t, token, "", slug)
-			if resp.StatusCode != http.StatusFound || loc == "" {
+			if resp.StatusCode != http.StatusOK || loc == "" {
 				t.Fatalf("start-federation: status %d loc %q", resp.StatusCode, loc)
 			}
 			code, state, iss := driveAuthorize(t, loc)

@@ -69,10 +69,14 @@ afterEach(() => {
   vi.mocked(loadDocument).mockReset();
 });
 
+const startPath = `${previewPath}/start-federation`;
+const upstream = "https://gitlab.example/oauth/authorize?state=s";
+
 function enrollApi(body: Preview = preview()) {
   return fakeApi({
     ...publicApi(null),
     [`GET ${previewPath}`]: () => Response.json(body),
+    [`POST ${startPath}`]: () => Response.json({ redirect: upstream }),
   });
 }
 
@@ -211,7 +215,7 @@ describe("enrollment", () => {
     });
     await user.click(swap);
 
-    expect(loadDocument).toHaveBeenCalledOnce();
+    await waitFor(() => expect(loadDocument).toHaveBeenCalledOnce());
     expect(swap).toHaveAttribute("aria-busy", "true");
     expect(document.querySelectorAll('[data-slot="spinner"]')).toHaveLength(1);
     expect(
@@ -310,7 +314,7 @@ describe("enrollment", () => {
   });
 
   it("offers only the provider an invitation is bound to", async () => {
-    enrollApi(
+    const api = enrollApi(
       preview({
         providers: [gitlab, github],
         expectedUpstreamIdpSlug: "gitlab",
@@ -333,9 +337,25 @@ describe("enrollment", () => {
     await user.click(
       screen.getByRole("button", { name: "Continue with GitLab" }),
     );
-    expect(loadDocument).toHaveBeenCalledWith(
-      `/api/prohibitorum/enrollments/${token}/start-federation?provider=gitlab`,
+    await waitFor(() => expect(loadDocument).toHaveBeenCalledWith(upstream));
+    expect(api.sent("POST", startPath).map((request) => request.body)).toEqual(
+      [{ provider: "gitlab" }],
     );
+  });
+
+  it("lets go of the provider button when the sign-in does not start", async () => {
+    const api = enrollApi(
+      preview({ providers: [gitlab, github], expectedUpstreamIdpSlug: "gitlab" }),
+    );
+    api.routes[`POST ${startPath}`] = () => apiError("invite_required", 403);
+    const user = userEvent.setup();
+    renderApp(address, queryClient);
+    const button = await screen.findByRole("button", {
+      name: "Continue with GitLab",
+    });
+    await user.click(button);
+    await waitFor(() => expect(button).not.toHaveAttribute("aria-busy"));
+    expect(loadDocument).not.toHaveBeenCalled();
   });
 
   it("disables the passkey button and says why beneath it where passkeys are unavailable", async () => {

@@ -193,33 +193,20 @@ func TestFederationCallback_MissingState_RedirectsToErrorPage(t *testing.T) {
 	}
 }
 
-// TestInviteStartFederation_EmptyToken_RedirectsToErrorPage: an empty token
-// must 302 to /error?error=invite_required&ref=….
+// TestInviteStartFederation_EmptyToken_IsInviteRequired: an empty token
+// answers invite_required, the same opaque code as an unknown one.
 // chi won't route an empty {token} segment, so we call the handler directly
 // with a chi RouteContext that has token="" — the same pattern used by
 // handle_account_sessions_test.go's withRouteParam helper.
-func TestInviteStartFederation_EmptyToken_RedirectsToErrorPage(t *testing.T) {
+func TestInviteStartFederation_EmptyToken_IsInviteRequired(t *testing.T) {
 	h := newInviteTestServer(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/prohibitorum/enrollments//start-federation", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/prohibitorum/enrollments//start-federation", nil)
 	req = withTokenParam(req, "") // token="" triggers the handler's guard
 	w := httptest.NewRecorder()
 	h.s.handleEnrollmentStartFederationHTTP(w, req)
 
-	resp := w.Result()
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("status: want 302, got %d", resp.StatusCode)
-	}
-	loc := resp.Header.Get("Location")
-	const wantPrefix = "/error?error=invite_required&ref="
-	if !strings.HasPrefix(loc, wantPrefix) {
-		t.Errorf("Location: want prefix %q, got %q", wantPrefix, loc)
-	}
-	ref := strings.TrimPrefix(loc, wantPrefix)
-	if ref == "" {
-		t.Errorf("ref: want non-empty, got empty (Location=%q)", loc)
-	}
+	expectStartFederationError(t, w.Result(), "invite_required")
 }
 
 // TestIdentityLinkCallback_UpstreamError_RedirectsToErrorPage: the link
