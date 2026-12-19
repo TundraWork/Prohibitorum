@@ -216,9 +216,22 @@ FROM account a JOIN account_avatar av ON av.account_id = a.id AND av.source = a.
 WHERE a.oidc_subject = $1;
 
 -- name: GetAvatarSourceBySubject :one
-SELECT av.bytes, av.content_type, av.etag, a.disabled
+-- account_id lets the caller confirm the owner is the one asking: a stored
+-- source other than the active one is shown only to its owner.
+SELECT av.bytes, av.content_type, av.etag, a.disabled, a.id AS account_id
 FROM account a JOIN account_avatar av ON av.account_id = a.id
 WHERE a.oidc_subject = $1 AND av.source = sqlc.arg(source);
+
+-- name: DeleteUnlinkedUpstreamAvatar :many
+-- Removes the avatar inherited from a provider once the account holds no
+-- identity with it any more, returning the removed source keys.
+DELETE FROM account_avatar av
+WHERE av.account_id = sqlc.arg(account_id) AND av.idp_id = sqlc.arg(idp_id)
+  AND NOT EXISTS (
+    SELECT 1 FROM account_identity ai
+    WHERE ai.account_id = sqlc.arg(account_id) AND ai.upstream_idp_id = sqlc.arg(idp_id)
+  )
+RETURNING av.source;
 
 -- name: ListAvatarSourcesByAccount :many
 -- LEFT JOIN so the 'user' row (NULL idp_id) is kept with an empty label; the

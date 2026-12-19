@@ -2295,6 +2295,22 @@ func main() {
 			}
 			log.Printf("  ?source=%s → 200 image/webp %d bytes ✓", src, len(body))
 		}
+		// A browser not signed in to the owner sees no stored source (PHB-247).
+		stranger, err := newClient(*baseURL)
+		if err != nil {
+			log.Fatalf("avatar-fed dual: stranger client: %v", err)
+		}
+		for _, src := range []string{"upstream:mockop", "user"} {
+			resp, err := stranger.getRaw("/avatar/" + avSubject + "?source=" + src)
+			if err != nil {
+				log.Fatalf("avatar-fed dual: stranger GET ?source=%s: %v", src, err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNotFound {
+				log.Fatalf("avatar-fed dual: stranger ?source=%s want 404, got %d", src, resp.StatusCode)
+			}
+		}
+		log.Printf("  ?source= without the owner's session → 404 ✓")
 
 		// (c) Switch active → upstream. 204 No Content; DB pointer flips; active GET 200.
 		if resp, err := avClient.putJSONRaw(selPath, map[string]string{"source": "upstream:mockop"}); err != nil {

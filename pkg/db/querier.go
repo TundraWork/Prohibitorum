@@ -108,6 +108,9 @@ type Querier interface {
 	DeleteSAMLSessionsBySession(ctx context.Context, sessionID string) error
 	DeleteTOTPCredential(ctx context.Context, accountID int32) error
 	DeleteTrustedBrowsersForAccount(ctx context.Context, accountID int32) error
+	// Removes the avatar inherited from a provider once the account holds no
+	// identity with it any more, returning the removed source keys.
+	DeleteUnlinkedUpstreamAvatar(ctx context.Context, arg DeleteUnlinkedUpstreamAvatarParams) ([]string, error)
 	DeleteUpstreamIDP(ctx context.Context, id int64) error
 	DemoteActiveSigningKey(ctx context.Context, retireAfter pgtype.Timestamptz) error
 	GetAccountAccessFacts(ctx context.Context, accountID int32) (GetAccountAccessFactsRow, error)
@@ -129,6 +132,8 @@ type Querier interface {
 	GetActiveAvatarBySubject(ctx context.Context, oidcSubject pgtype.UUID) (GetActiveAvatarBySubjectRow, error)
 	GetActiveSigningKey(ctx context.Context) (SigningKey, error)
 	GetAuthThrottle(ctx context.Context, arg GetAuthThrottleParams) (AuthThrottle, error)
+	// account_id lets the caller confirm the owner is the one asking: a stored
+	// source other than the active one is shown only to its owner.
 	GetAvatarSourceBySubject(ctx context.Context, arg GetAvatarSourceBySubjectParams) (GetAvatarSourceBySubjectRow, error)
 	GetConsent(ctx context.Context, arg GetConsentParams) ([]string, error)
 	GetCredentialByCredentialID(ctx context.Context, credentialID []byte) (WebauthnCredential, error)

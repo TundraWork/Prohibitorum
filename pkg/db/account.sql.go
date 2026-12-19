@@ -60,6 +60,43 @@ func (q *Queries) DeleteAvatarSource(ctx context.Context, arg DeleteAvatarSource
 	return err
 }
 
+const deleteUnlinkedUpstreamAvatar = `-- name: DeleteUnlinkedUpstreamAvatar :many
+DELETE FROM account_avatar av
+WHERE av.account_id = $1 AND av.idp_id = $2
+  AND NOT EXISTS (
+    SELECT 1 FROM account_identity ai
+    WHERE ai.account_id = $1 AND ai.upstream_idp_id = $2
+  )
+RETURNING av.source
+`
+
+type DeleteUnlinkedUpstreamAvatarParams struct {
+	AccountID int32  `json:"accountId"`
+	IdpID     *int64 `json:"idpId"`
+}
+
+// Removes the avatar inherited from a provider once the account holds no
+// identity with it any more, returning the removed source keys.
+func (q *Queries) DeleteUnlinkedUpstreamAvatar(ctx context.Context, arg DeleteUnlinkedUpstreamAvatarParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, deleteUnlinkedUpstreamAvatar, arg.AccountID, arg.IdpID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var source string
+		if err := rows.Scan(&source); err != nil {
+			return nil, err
+		}
+		items = append(items, source)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getAccountByID = `-- name: GetAccountByID :one
 SELECT id, username, display_name, webauthn_user_handle, oidc_subject, role, attributes, disabled, created_at, updated_at, avatar_content_type, avatar_etag, avatar_source, avatar_selected_at, preferences, primary_email_id FROM account WHERE id = $1
 `
@@ -198,7 +235,7 @@ func (q *Queries) GetActiveAvatarBySubject(ctx context.Context, oidcSubject pgty
 }
 
 const getAvatarSourceBySubject = `-- name: GetAvatarSourceBySubject :one
-SELECT av.bytes, av.content_type, av.etag, a.disabled
+SELECT av.bytes, av.content_type, av.etag, a.disabled, a.id AS account_id
 FROM account a JOIN account_avatar av ON av.account_id = a.id
 WHERE a.oidc_subject = $1 AND av.source = $2
 `
@@ -213,8 +250,11 @@ type GetAvatarSourceBySubjectRow struct {
 	ContentType pgtype.Text `json:"contentType"`
 	Etag        pgtype.Text `json:"etag"`
 	Disabled    bool        `json:"disabled"`
+	AccountID   int32       `json:"accountId"`
 }
 
+// account_id lets the caller confirm the owner is the one asking: a stored
+// source other than the active one is shown only to its owner.
 func (q *Queries) GetAvatarSourceBySubject(ctx context.Context, arg GetAvatarSourceBySubjectParams) (GetAvatarSourceBySubjectRow, error) {
 	row := q.db.QueryRow(ctx, getAvatarSourceBySubject, arg.OidcSubject, arg.Source)
 	var i GetAvatarSourceBySubjectRow
@@ -223,6 +263,7 @@ func (q *Queries) GetAvatarSourceBySubject(ctx context.Context, arg GetAvatarSou
 		&i.ContentType,
 		&i.Etag,
 		&i.Disabled,
+		&i.AccountID,
 	)
 	return i, err
 }

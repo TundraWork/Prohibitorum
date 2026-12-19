@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
@@ -52,6 +53,8 @@ type meIdentitiesQueries interface {
 	ListAccountIdentitiesByAccount(ctx context.Context, accountID int32) ([]db.ListAccountIdentitiesByAccountRow, error)
 	DeleteAccountIdentity(ctx context.Context, arg db.DeleteAccountIdentityParams) (int64, error)
 	GetAccountByIDForUpdate(ctx context.Context, id int32) (db.Account, error)
+	DeleteUnlinkedUpstreamAvatar(ctx context.Context, arg db.DeleteUnlinkedUpstreamAvatarParams) ([]string, error)
+	ClearActiveAvatar(ctx context.Context, arg db.ClearActiveAvatarParams) error
 }
 
 // meIdentitiesQ resolves the meIdentitiesQueries surface. Reuses
@@ -152,7 +155,8 @@ func (s *Server) handleMeIdentitiesUnlinkHTTP(w http.ResponseWriter, r *http.Req
 
 	// Acquire row-level lock on the account before any read. Concurrent
 	// unlinks block here until the first one commits or rolls back.
-	if _, err := q.GetAccountByIDForUpdate(r.Context(), sess.Account.ID); err != nil {
+	locked, err := q.GetAccountByIDForUpdate(r.Context(), sess.Account.ID)
+	if err != nil {
 		writeAuthErr(w, err)
 		return
 	}
@@ -167,6 +171,7 @@ func (s *Server) handleMeIdentitiesUnlinkHTTP(w http.ResponseWriter, r *http.Req
 		auditIdpSlug     string
 		auditUpstreamIs  string
 		auditUpstreamSub string
+		unlinkedIdpID    int64
 	)
 	if identRows, _ := q.ListAccountIdentitiesByAccount(r.Context(), sess.Account.ID); identRows != nil {
 		for _, row := range identRows {
@@ -174,6 +179,7 @@ func (s *Server) handleMeIdentitiesUnlinkHTTP(w http.ResponseWriter, r *http.Req
 				auditIdpSlug = row.IdpSlug
 				auditUpstreamIs = row.UpstreamIss
 				auditUpstreamSub = row.UpstreamSub
+				unlinkedIdpID = row.UpstreamIdpID
 				break
 			}
 		}
@@ -222,6 +228,24 @@ func (s *Server) handleMeIdentitiesUnlinkHTTP(w http.ResponseWriter, r *http.Req
 	if len(methods) == 0 {
 		writeAuthErr(w, authn.ErrLastSignInMethod())
 		return
+	}
+
+	// The avatar inherited from this provider goes with the last identity
+	// linking it; an account showing it falls back to no avatar.
+	if unlinkedIdpID != 0 {
+		removed, err := q.DeleteUnlinkedUpstreamAvatar(r.Context(), db.DeleteUnlinkedUpstreamAvatarParams{
+			AccountID: sess.Account.ID, IdpID: &unlinkedIdpID,
+		})
+		if err != nil {
+			writeAuthErr(w, err)
+			return
+		}
+		if locked.AvatarSource.Valid && slices.Contains(removed, locked.AvatarSource.String) {
+			if err := q.ClearActiveAvatar(r.Context(), db.ClearActiveAvatarParams{Source: "none", AccountID: sess.Account.ID}); err != nil {
+				writeAuthErr(w, err)
+				return
+			}
+		}
 	}
 
 	if err := commit(); err != nil {

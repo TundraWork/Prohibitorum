@@ -159,6 +159,7 @@ func (f *fakeAvatarQueries) GetAvatarSourceBySubject(_ context.Context, arg db.G
 		ContentType: row.contentType,
 		Etag:        row.etag,
 		Disabled:    f.disabled[acctID],
+		AccountID:   acctID,
 	}, nil
 }
 
@@ -212,6 +213,7 @@ func smallPNG(t *testing.T) []byte {
 func newAvatarServer(t *testing.T, q *fakeAvatarQueries) *Server {
 	t.Helper()
 	return &Server{
+		config:                &configx.Config{},
 		avatarQueriesOverride: q,
 		Audit:                 noopAuditWriter{},
 		// dbPool left nil → handlers use the nil-dbPool seam (no tx).
@@ -812,26 +814,6 @@ func TestGetAvatar_404_DisabledAccount(t *testing.T) {
 	}
 }
 
-// TestGetAvatar_SourceQuery_Upstream verifies that ?source=upstream serves the
-// upstream row directly (bypassing the active-source join).
-func TestGetAvatar_SourceQuery_Upstream(t *testing.T) {
-	q := newFakeAvatarQ()
-	s := newAvatarServer(t, q)
-	q.subjectMap[testSubject] = testAccountID
-	seedUpstreamAvatar(q, testAccountID, "upstreamet")
-
-	r := getAvatarReq(t, testSubject, "", "upstream:mockop")
-	w := httptest.NewRecorder()
-	s.handleGetAvatarHTTP(w, r)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status: want 200, got %d; body=%s", w.Code, w.Body.String())
-	}
-	if w.Body.String() != "fake-upstream-webp" {
-		t.Errorf("body: want fake-upstream-webp, got %q", w.Body.String())
-	}
-}
-
 // TestGetAvatar_SourceQuery_404_Missing verifies that ?source=upstream when no
 // upstream row exists returns 404.
 func TestGetAvatar_SourceQuery_404_Missing(t *testing.T) {
@@ -1020,5 +1002,49 @@ func TestGetMyAvatar_NeverSetReportsNone(t *testing.T) {
 	}
 	if len(view.Sources) != 1 || view.Sources[0].Source != "upstream:mockop" {
 		t.Errorf("sources = %+v, want the stored upstream", view.Sources)
+	}
+}
+
+// TestGetAvatar_SourceQueryOwnerOnly covers PHB-247: ?source= serves a stored
+// source, hidden or not, only to a browser signed in to the owning account;
+// anyone else holding the subject gets the same 404 as a missing source,
+// while the active avatar stays public.
+func TestGetAvatar_SourceQueryOwnerOnly(t *testing.T) {
+	s, f, _ := newTestServer(t)
+	s.accountLookup = f
+	f.accounts[testAccountID] = db.Account{ID: testAccountID, Username: "owner"}
+	f.accounts[testAccountID+1] = db.Account{ID: testAccountID + 1, Username: "other"}
+	q := newFakeAvatarQ()
+	s.avatarQueriesOverride = q
+	q.subjectMap[testSubject] = testAccountID
+	seedUpstreamAvatar(q, testAccountID, "upstreamet")
+
+	get := func(b *testBrowser, source string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := getAvatarReq(t, testSubject, "", source)
+		if b == nil {
+			w := httptest.NewRecorder()
+			s.handleGetAvatarHTTP(w, r)
+			return w
+		}
+		return b.serve(s.handleGetAvatarHTTP, r)
+	}
+
+	owner := newTestBrowser(t, s)
+	owner.signIn(testAccountID, true)
+	if w := get(owner, "upstream:mockop"); w.Code != http.StatusOK || w.Body.String() != "fake-upstream-webp" ||
+		!strings.HasPrefix(w.Header().Get("Cache-Control"), "private") {
+		t.Fatalf("owner preview: status %d cache %q body %q", w.Code, w.Header().Get("Cache-Control"), w.Body.String())
+	}
+
+	other := newTestBrowser(t, s)
+	other.signIn(testAccountID+1, true)
+	for name, b := range map[string]*testBrowser{"other account": other, "signed out": nil} {
+		if w := get(b, "upstream:mockop"); w.Code != http.StatusNotFound {
+			t.Errorf("%s: ?source= status %d, want 404", name, w.Code)
+		}
+	}
+	if w := get(other, "upstream:unlinked"); w.Code != http.StatusNotFound {
+		t.Errorf("missing source status %d, want 404", w.Code)
 	}
 }
