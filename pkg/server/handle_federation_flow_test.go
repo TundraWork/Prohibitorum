@@ -178,7 +178,7 @@ func newLocalFlowHarnessWithStore(t *testing.T, store kv.Store) *localFlowHarnes
 	}
 	router := chi.NewRouter()
 	router.Get("/api/prohibitorum/auth/federation/{slug}/login", s.handleFederationLoginHTTP)
-	router.Get("/api/prohibitorum/enrollments/{token}/start-federation", s.handleEnrollmentStartFederationHTTP)
+	router.Post("/api/prohibitorum/enrollments/{token}/start-federation", s.handleEnrollmentStartFederationHTTP)
 	router.Get("/api/prohibitorum/auth/federation/-/flows/{flow}", s.handleFederationFlowGetHTTP)
 	router.Post("/api/prohibitorum/auth/federation/-/flows/{flow}/prepare", withFederationFlowBodyControls(s.handleFederationFlowPrepareHTTP))
 	router.Post("/api/prohibitorum/auth/federation/-/flows/{flow}/verify", withFederationFlowBodyControls(s.handleFederationFlowVerifyHTTP))
@@ -217,7 +217,7 @@ func TestFederationFlowInviteBeginWithLinkOnlyProviderRejected(t *testing.T) {
 	linkOnly.Mode = federation.ModeLinkOnly
 	h.q.idpBySlug[localProviderSlug] = linkOnly
 	h.q.seedEnrollment(validInvite("local-invite", localProviderSlug))
-	response := h.request(t, http.MethodGet, "/api/prohibitorum/enrollments/local-invite/start-federation?return_to=%2Fafter", "")
+	response := h.request(t, http.MethodPost, "/api/prohibitorum/enrollments/local-invite/start-federation?return_to=%2Fafter", "")
 	if response.StatusCode != http.StatusFound || !strings.HasPrefix(response.Header.Get("Location"), "/error?error=invite_required") {
 		t.Fatalf("status/location = %d %q", response.StatusCode, response.Header.Get("Location"))
 	}

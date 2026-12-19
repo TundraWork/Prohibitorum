@@ -1,7 +1,7 @@
 // Package server — handle_invite_federation_test.go
 //
 // Handler-level tests for the invite-bound federation entrypoint
-// (GET /enrollments/{token}/start-federation).
+// (POST /enrollments/{token}/start-federation).
 //
 // Scaffolding decision: extend the fedTestHarness from handle_federation_test.go
 // rather than build a new one. The two flows share every collaborator
@@ -112,6 +112,7 @@ func (f *fakeFedQueries) AttachInviteIdentity(_ context.Context, arg db.AttachIn
 	e.FederatedDisplayName = arg.FederatedDisplayName
 	e.FederatedUpstreamData = arg.FederatedUpstreamData
 	e.FederatedAvatarUrl = arg.FederatedAvatarUrl
+	e.FederatedBrowserDigest = arg.FederatedBrowserDigest
 	f.enrollmentByToken[arg.Token] = e
 	return e, nil
 }
@@ -134,9 +135,9 @@ func (h *fedTestHarness) driveStartFederation(t *testing.T, token, returnTo stri
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
-	resp, err := h.client.Get(u)
+	resp, err := h.client.Post(u, "", nil)
 	if err != nil {
-		t.Fatalf("GET %s: %v", u, err)
+		t.Fatalf("POST %s: %v", u, err)
 	}
 	t.Cleanup(func() { _ = resp.Body.Close() })
 	if resp.StatusCode != http.StatusFound {
@@ -156,7 +157,7 @@ func newInviteTestServer(t *testing.T) *fedTestHarness {
 	r := chi.NewRouter()
 	r.Get("/api/prohibitorum/auth/federation/{slug}/login", h.s.handleFederationLoginHTTP)
 	r.Get("/api/prohibitorum/auth/federation/{slug}/callback", h.s.handleFederationCallbackHTTP)
-	r.Get("/api/prohibitorum/enrollments/{token}/start-federation", h.s.handleEnrollmentStartFederationHTTP)
+	r.Post("/api/prohibitorum/enrollments/{token}/start-federation", h.s.handleEnrollmentStartFederationHTTP)
 	r.Get("/api/prohibitorum/auth/federation/-/confirm", h.s.handleFederationConfirmGet)
 	r.Post("/api/prohibitorum/auth/federation/-/confirm", h.s.handleFederationConfirmPost)
 	r.Post("/api/prohibitorum/auth/federation/-/confirm/decline", h.s.handleFederationConfirmDecline)

@@ -42,7 +42,7 @@ func passwordTOTPVerifyRequest(token, username, password, secret, code string) *
 	req := httptest.NewRequest(http.MethodPost, "/api/prohibitorum/enrollments/"+token+"/password-totp/verify", strings.NewReader(body))
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("token", token)
-	return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	return withInviteBrowser(req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx)))
 }
 
 // TestPasswordTOTPInviteWithoutSnapshotRequiresFederation: a federation-bound

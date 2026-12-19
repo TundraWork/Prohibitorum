@@ -747,7 +747,9 @@ func applyInviteProvision(
 // invite is NOT consumed, and no account is created. The browser is sent to
 // /enroll/{token} where the invitee finishes by setting a local credential;
 // completion creates account + credential + confirmed identity atomically.
-// A second verification overwrites the snapshot in place.
+// A second verification overwrites the snapshot in place. The snapshot
+// carries the verifying browser's digest: completion from any other browser
+// treats the invite as unverified (PHB-207).
 func attachInviteIdentity(
 	ctx context.Context,
 	q ModesQueries,
@@ -755,9 +757,13 @@ func attachInviteIdentity(
 	idp *resolverProvider,
 	identity *VerifiedIdentity,
 	enrollmentToken string,
+	browserDigest string,
 	upstreamData []byte,
 	pool *pgxpool.Pool,
 ) (ResolveOutcome, error) {
+	if browserDigest == "" {
+		return ResolveOutcome{}, errors.New("federation: invite identity snapshot needs the verifying browser")
+	}
 	return runProvisionTx(ctx, pool, q, w, func(qtx ModesQueries, txAudit audit.Writer, tx pgx.Tx) (ResolveOutcome, error) {
 		// Authoritative identity lookup inside the tx, same as
 		// applyInviteProvision: an (iss, sub) already bound to some account
@@ -805,6 +811,7 @@ func attachInviteIdentity(
 			FederatedDisplayName:     pgtype.Text{String: identity.DisplayName, Valid: true},
 			FederatedUpstreamData:    upstreamData,
 			FederatedAvatarUrl:       avatarURL,
+			FederatedBrowserDigest:   pgtype.Text{String: browserDigest, Valid: true},
 		}); err != nil {
 			return ResolveOutcome{}, fmt.Errorf("federation: attach invite identity: %w", err)
 		}
@@ -1033,6 +1040,10 @@ type ResolveContext struct {
 	// cap: an identity that would create a new account is refused with
 	// account_limit_reached before anything is written.
 	AccountLimitReached bool
+	// BrowserDigest is the flow's browser binding. A verify-then-create
+	// invite records it with the identity snapshot, so only the browser that
+	// verified the identity can claim it.
+	BrowserDigest string
 }
 
 type IdentityResolver interface {
@@ -1082,7 +1093,7 @@ func (r *Resolver) ResolveIdentity(ctx context.Context, provider Provider, ident
 			requireLocal = true
 		}
 		if requireLocal {
-			return attachInviteIdentity(ctx, r.queries, r.audit, &row, &identity, resolution.EnrollmentToken, upstreamData, r.pool)
+			return attachInviteIdentity(ctx, r.queries, r.audit, &row, &identity, resolution.EnrollmentToken, resolution.BrowserDigest, upstreamData, r.pool)
 		}
 		return applyInviteProvision(ctx, r.queries, r.audit, &row, &identity, resolution.EnrollmentToken, upstreamData, r.pool, resolution.AccountLimitReached)
 	case IntentLogin:

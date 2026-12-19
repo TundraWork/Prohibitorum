@@ -118,6 +118,7 @@ type Enrollment struct {
 	GroupIds                 []int32            `json:"groupIds"`
 	CreatedByAccountID       pgtype.Int4        `json:"createdByAccountId"`
 	RequireLocalCredential   bool               `json:"requireLocalCredential"`
+	FederatedBrowserDigest   pgtype.Text        `json:"federatedBrowserDigest"`
 }
 
 type EntityIcon struct {

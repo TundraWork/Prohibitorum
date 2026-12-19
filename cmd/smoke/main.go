@@ -1347,7 +1347,28 @@ func main() {
 	if err != nil {
 		log.Fatalf("invite client: %v", err)
 	}
-	inviteAuthorizeURL, err := inviteClient.getRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", inviteToken))
+	// start-federation is a POST the enrollment page submits: a link (GET)
+	// starts nothing, and a cross-site form post is refused (PHB-207).
+	{
+		startPath := fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", inviteToken)
+		if resp, err := inviteClient.getRaw(startPath); err != nil || resp.StatusCode != http.StatusMethodNotAllowed {
+			log.Fatalf("GET start-federation: want 405, got %v %v", resp, err)
+		} else {
+			resp.Body.Close()
+		}
+		req, err := http.NewRequest(http.MethodPost, inviteClient.base+startPath, nil)
+		if err != nil {
+			log.Fatalf("cross-site start-federation: %v", err)
+		}
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		resp, err := inviteClient.hc.Do(req)
+		if err != nil || resp.StatusCode != http.StatusForbidden {
+			log.Fatalf("cross-site start-federation: want 403, got %v %v", resp, err)
+		}
+		resp.Body.Close()
+		log.Printf("  start-federation: GET 405, cross-site POST 403 ✓")
+	}
+	inviteAuthorizeURL, err := inviteClient.postRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", inviteToken))
 	if err != nil {
 		log.Fatalf("/start-federation: %v", err)
 	}
@@ -1387,7 +1408,7 @@ func main() {
 			log.Fatalf("seed decline invite: %v", err)
 		}
 		opSrv.SetClaims(declineSub, "invite-redeemer-3@example.com", true, declineUsername, "Third Redeemer")
-		declineAuthorize, err := declineClient.getRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", declineToken))
+		declineAuthorize, err := declineClient.postRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", declineToken))
 		if err != nil {
 			log.Fatalf("decline start-federation: %v", err)
 		}
@@ -1588,7 +1609,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("unbound client: %v", err)
 	}
-	unboundAuthorize, err := unboundClient.getRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?provider=mockop-invite&return_to=/me", unboundToken))
+	unboundAuthorize, err := unboundClient.postRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?provider=mockop-invite&return_to=/me", unboundToken))
 	if err != nil {
 		log.Fatalf("unbound start-federation: %v", err)
 	}
@@ -1644,7 +1665,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("api invite client: %v", err)
 	}
-	apiInviteAuthorize, err := apiInviteClient.getRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?provider=mockop-invite&return_to=/me", apiInviteToken))
+	apiInviteAuthorize, err := apiInviteClient.postRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?provider=mockop-invite&return_to=/me", apiInviteToken))
 	if err != nil {
 		log.Fatalf("api invite start-federation: %v", err)
 	}
@@ -1678,7 +1699,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("collision client: %v", err)
 	}
-	collAuthorize, err := collClient.getRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", collToken))
+	collAuthorize, err := collClient.postRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", collToken))
 	if err != nil {
 		log.Fatalf("collision start-federation: %v", err)
 	}
@@ -1938,7 +1959,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		rlAuthorize, err := rlClient.getRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", requireLocalToken))
+		rlAuthorize, err := rlClient.postRedirect(fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", requireLocalToken))
 		if err != nil {
 			log.Fatalf("requireLocal start-federation: %v", err)
 		}
@@ -1970,6 +1991,25 @@ func main() {
 		if rlPreview.Intent != "invite" || !rlPreview.RequireLocalCredential || rlPreview.VerifiedIdentity == nil ||
 			rlPreview.VerifiedIdentity.ProviderSlug != requireLocalSlug || rlPreview.VerifiedIdentity.DisplayName != "Require Local" {
 			log.Fatalf("requireLocal preview = %+v", rlPreview)
+		}
+		// Another browser holding the same link sees the invitation as
+		// unverified: the identity belongs to the browser that verified it
+		// (PHB-207).
+		{
+			stranger, err := newFederationClient(*baseURL)
+			if err != nil {
+				log.Fatalf("requireLocal stranger client: %v", err)
+			}
+			var strangerPreview struct {
+				VerifiedIdentity *struct{} `json:"verifiedIdentity"`
+			}
+			if err := stranger.get(fmt.Sprintf("/api/prohibitorum/enrollments/%s", requireLocalToken), &strangerPreview); err != nil {
+				log.Fatalf("requireLocal stranger preview: %v", err)
+			}
+			if strangerPreview.VerifiedIdentity != nil {
+				log.Fatal("requireLocal: another browser sees the verified identity")
+			}
+			log.Printf("  verified identity hidden from a browser that did not verify it ✓")
 		}
 		rlSecret, rlSecretBase32, err := newTOTPSecret()
 		if err != nil {
@@ -8782,6 +8822,29 @@ func (c *client) getRedirect(path string) (string, error) {
 	return loc, nil
 }
 
+// postRedirect POSTs an empty form to path, as the enrollment page's provider
+// button does, and returns the 302 Location.
+func (c *client) postRedirect(path string) (string, error) {
+	req, err := http.NewRequest(http.MethodPost, c.base+path, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusFound {
+		return "", fmt.Errorf("POST %s: want 302, got %d (%s)", path, resp.StatusCode, string(body))
+	}
+	loc := resp.Header.Get("Location")
+	if loc == "" {
+		return "", fmt.Errorf("POST %s: 302 with empty Location", path)
+	}
+	return loc, nil
+}
+
 // beginLink starts linking the provider slug to the signed-in account and
 // returns the address the Security page navigates to next.
 func (c *client) beginLink(slug, returnTo string) (string, error) {
@@ -9612,14 +9675,14 @@ func verifyInviteOnlyRedemption(token, username, upstreamSub string, idpID int64
 }
 
 // expectInviteStartFederationError drives
-// GET /api/prohibitorum/enrollments/{token}/start-federation and asserts the
+// POST /api/prohibitorum/enrollments/{token}/start-federation and asserts the
 // response is 302 to /error?error=<wantCode>. The backend now redirects
 // browser-navigated error paths to the SPA /error page instead of returning
 // a JSON body. Used for the invite_only negative cases (consumed/expired
 // token) where BeginInviteRedemption rejects before any upstream hop.
 func expectInviteStartFederationError(c *client, baseURL, token string, wantCode string) error {
 	path := fmt.Sprintf("/api/prohibitorum/enrollments/%s/start-federation?return_to=/me", token)
-	req, err := http.NewRequest(http.MethodGet, c.base+path, nil)
+	req, err := http.NewRequest(http.MethodPost, c.base+path, nil)
 	if err != nil {
 		return fmt.Errorf("start-federation: build request: %w", err)
 	}

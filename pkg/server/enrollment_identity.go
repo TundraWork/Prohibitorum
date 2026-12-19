@@ -10,14 +10,71 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/authn"
+	"prohibitorum/pkg/configx"
 	"prohibitorum/pkg/db"
 	"prohibitorum/pkg/federation"
+	sessstore "prohibitorum/pkg/session"
 )
+
+// inviteSnapshotFor returns e as the browser presenting token sees it: an
+// identity snapshot verified by another browser, or written before snapshots
+// recorded their browser, is left out, so the invitation reads as not yet
+// verified and completion neither shows nor links that identity (PHB-207).
+// token is the invite-identity cookie the federation callback set in the
+// browser that verified the identity.
+func inviteSnapshotFor(e db.Enrollment, token string) db.Enrollment {
+	if !e.FederatedUpstreamIdpID.Valid {
+		return e
+	}
+	if e.FederatedBrowserDigest.Valid && federation.BrowserBindingOK(e.FederatedBrowserDigest.String, token) {
+		return e
+	}
+	e.FederatedUpstreamIdpID = pgtype.Int8{}
+	e.FederatedUpstreamIdpSlug = pgtype.Text{}
+	e.FederatedUpstreamIss = pgtype.Text{}
+	e.FederatedUpstreamSub = pgtype.Text{}
+	e.FederatedDisplayName = pgtype.Text{}
+	e.FederatedUpstreamData = nil
+	e.FederatedAvatarUrl = pgtype.Text{}
+	e.FederatedBrowserDigest = pgtype.Text{}
+	return e
+}
+
+// inviteIdentityToken reads the invite-identity cookie off the request.
+func (s *Server) inviteIdentityToken(r *http.Request) string {
+	c, err := r.Cookie(sessstore.CookieNameFor(s.config, sessstore.InviteIdentityCookieName))
+	if err != nil {
+		return ""
+	}
+	return c.Value
+}
+
+type inviteIdentityCtxKey struct{}
+
+// inviteIdentityMW puts the invite-identity cookie in the context for the
+// enrollment preview, a Huma operation that does not see the request.
+func inviteIdentityMW(cfg *configx.Config) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if c, err := r.Cookie(sessstore.CookieNameFor(cfg, sessstore.InviteIdentityCookieName)); err == nil && c.Value != "" {
+				r = r.WithContext(context.WithValue(r.Context(), inviteIdentityCtxKey{}, c.Value))
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func inviteIdentityTokenFromContext(ctx context.Context) string {
+	token, _ := ctx.Value(inviteIdentityCtxKey{}).(string)
+	return token
+}
 
 // recheckInviteIdentityProvider re-reads the provider an invite snapshot was
 // written by, inside the completion transaction. It must still be enabled and

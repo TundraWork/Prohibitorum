@@ -14,8 +14,9 @@ type Querier interface {
 	ApplyInvitationGroups(ctx context.Context, arg ApplyInvitationGroupsParams) ([]int32, error)
 	AssignOIDCClientManager(ctx context.Context, arg AssignOIDCClientManagerParams) error
 	AssignSAMLSPManager(ctx context.Context, arg AssignSAMLSPManagerParams) error
-	// Writes (or overwrites) the verified-identity snapshot onto the invite.
-	// Never consumes the row; the same conditions as LockInviteEnrollmentForUpdate.
+	// Writes (or overwrites) the verified-identity snapshot onto the invite,
+	// with the digest of the browser that verified it. Never consumes the row;
+	// the same conditions as LockInviteEnrollmentForUpdate.
 	AttachInviteIdentity(ctx context.Context, arg AttachInviteIdentityParams) (Enrollment, error)
 	ClearAccountPrimaryEmail(ctx context.Context, id int32) error
 	ClearActiveAvatar(ctx context.Context, arg ClearActiveAvatarParams) error

@@ -608,7 +608,7 @@ curl -X POST http://localhost:8080/api/prohibitorum/me/sudo/complete \
 
 ## Upstream OIDC Federation
 
-Federate sign-in to an upstream OIDC provider (Google Workspace, Okta, Keycloak, another Prohibitorum). Prohibitorum is the RP; the upstream is the OP. All three provisioning modes (`auto_provision`, `link_only`, `invite_only` — the last via `GET /enrollments/{token}/start-federation`) work end-to-end.
+Federate sign-in to an upstream OIDC provider (Google Workspace, Okta, Keycloak, another Prohibitorum). Prohibitorum is the RP; the upstream is the OP. All three provisioning modes (`auto_provision`, `link_only`, `invite_only` — the last via `POST /enrollments/{token}/start-federation`) work end-to-end.
 
 ### One-time setup (admin)
 
@@ -768,9 +768,12 @@ https://idp.example.com/enroll/<token>
 #    also offers local credentials (passkey / password+TOTP) when the invite
 #    is not provider-bound.
 
-# 3. User picks a provider; the page redirects to
+# 3. User picks a provider; the page submits a form (POST) to
 #    /api/prohibitorum/enrollments/<token>/start-federation?provider=<slug>
-curl -i "https://idp.example.com/api/prohibitorum/enrollments/<token>/start-federation?provider=google"
+#    A GET is not routed and a cross-site POST is refused (403
+#    cross_origin_request), so a link alone cannot start the flow in
+#    someone else's browser.
+curl -i -X POST "https://idp.example.com/api/prohibitorum/enrollments/<token>/start-federation?provider=google"
 # 302 Found
 # Referrer-Policy: no-referrer
 # Location: https://accounts.google.com/o/oauth2/v2/auth?...
@@ -801,7 +804,7 @@ Failure modes (each returns `403 invite_required` with no upstream hop — the f
 ```bash
 # Token is unknown / consumed / expired / wrong-intent / non-federated
 # (intent=invite, no provider given, and no expected_upstream_idp_slug):
-curl -i "https://idp.example.com/api/prohibitorum/enrollments/already-redeemed-token/start-federation?provider=google"
+curl -i -X POST "https://idp.example.com/api/prohibitorum/enrollments/already-redeemed-token/start-federation?provider=google"
 # 403 { "code": "invite_required" }
 ```
 
@@ -814,7 +817,7 @@ Notes:
 - A provider-bound invite must be redeemed through that provider. A provider-less invite lets the invitee choose any enabled `auto_provision` or `invite_only` IdP; `link_only` IdPs never create accounts and are rejected (`link_only_provision_denied`), and invitation creation refuses to bind one at all (`upstream_idp_link_only`).
 - `expected_upstream_idp_slug` is optional. An `intent='invite'` enrollment without it can also be redeemed through the local-credential enrollment flow, and `/start-federation` without `provider` rejects it as `invite_not_federated`.
 - Conversely, a provider-bound invite (i.e. `expected_upstream_idp_slug` set) CANNOT be redeemed via the local-credential enrollment path until the provider identity is verified: both `/enrollments/{token}/register/begin` and `/register/complete` reject with `403 enrollment_federation_required` while no verified snapshot sits on the invite.
-- When the invite requires a local credential (`require_local_credential`, or the bound provider has sign-in off), verification stores the identity snapshot on the invite and returns `{"redirect":"/enroll/<token>"}` (302 for OIDC/Steam callbacks, JSON for the VRChat flow verify) — no account, no session. The invitee then completes with a passkey or password+TOTP; that transaction creates the account, the credential, and the confirmed identity together, consuming the invite only then.
+- When the invite requires a local credential (`require_local_credential`, or the bound provider has sign-in off), verification stores the identity snapshot on the invite and returns `{"redirect":"/enroll/<token>"}` (302 for OIDC/Steam callbacks, JSON for the VRChat flow verify) — no account, no session. The invitee then completes with a passkey or password+TOTP; that transaction creates the account, the credential, and the confirmed identity together, consuming the invite only then. The snapshot belongs to the browser that verified it: the callback gives that browser an invite-identity cookie, and the enrollment preview and completion from any other browser treat the invite as unverified (a provider-bound invite then needs verifying again; an unbound one completes without the identity).
 
 ### Listing linked identities
 

@@ -3,13 +3,18 @@
 // Public HTTP entrypoint for the invite_only federation flow (stage 2
 // of the invite_only chunk).
 //
-//	GET /api/prohibitorum/enrollments/{token}/start-federation?return_to=…
+//	POST /api/prohibitorum/enrollments/{token}/start-federation?provider=…&return_to=…
 //	    → 302 to the upstream OP's /authorize URL, with the invite token
 //	      stashed in FlowState so the resolver can apply the invite policy
 //	      atomically.
 //
 // Parallel to /enrollments/{token}/register/begin (WebAuthn enrollment
 // ceremony); the route is public — the bearer of the URL is the principal.
+// It is a POST, submitted by the enrollment page, so the global cross-origin
+// protection refuses one started from another site: a link alone cannot make
+// someone else's browser verify its upstream identity for the invitation.
+// The verified identity is in any case claimable only from the browser that
+// verified it (see inviteSnapshotFor).
 //
 // All "invite isn't redeemable" branches collapse onto authn.ErrInviteRequired
 // inside federation.Service.BeginInvite — the handler is a thin shim.
@@ -27,7 +32,7 @@ import (
 )
 
 // handleEnrollmentStartFederationHTTP serves
-// GET /api/prohibitorum/enrollments/{token}/start-federation.
+// POST /api/prohibitorum/enrollments/{token}/start-federation.
 func (s *Server) handleEnrollmentStartFederationHTTP(w http.ResponseWriter, r *http.Request) {
 	token := chi.URLParam(r, "token")
 	if token == "" {

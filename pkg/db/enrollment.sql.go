@@ -66,9 +66,10 @@ SET federated_upstream_idp_id = $2,
     federated_upstream_sub = $5,
     federated_display_name = $6,
     federated_upstream_data = $7,
-    federated_avatar_url = $8
+    federated_avatar_url = $8,
+    federated_browser_digest = $9
 WHERE token = $1 AND intent = 'invite' AND consumed_at IS NULL AND expires_at > now()
-RETURNING token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential
+RETURNING token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential, federated_browser_digest
 `
 
 type AttachInviteIdentityParams struct {
@@ -80,10 +81,12 @@ type AttachInviteIdentityParams struct {
 	FederatedDisplayName     pgtype.Text `json:"federatedDisplayName"`
 	FederatedUpstreamData    []byte      `json:"federatedUpstreamData"`
 	FederatedAvatarUrl       pgtype.Text `json:"federatedAvatarUrl"`
+	FederatedBrowserDigest   pgtype.Text `json:"federatedBrowserDigest"`
 }
 
-// Writes (or overwrites) the verified-identity snapshot onto the invite.
-// Never consumes the row; the same conditions as LockInviteEnrollmentForUpdate.
+// Writes (or overwrites) the verified-identity snapshot onto the invite,
+// with the digest of the browser that verified it. Never consumes the row;
+// the same conditions as LockInviteEnrollmentForUpdate.
 func (q *Queries) AttachInviteIdentity(ctx context.Context, arg AttachInviteIdentityParams) (Enrollment, error) {
 	row := q.db.QueryRow(ctx, attachInviteIdentity,
 		arg.Token,
@@ -94,6 +97,7 @@ func (q *Queries) AttachInviteIdentity(ctx context.Context, arg AttachInviteIden
 		arg.FederatedDisplayName,
 		arg.FederatedUpstreamData,
 		arg.FederatedAvatarUrl,
+		arg.FederatedBrowserDigest,
 	)
 	var i Enrollment
 	err := row.Scan(
@@ -117,6 +121,7 @@ func (q *Queries) AttachInviteIdentity(ctx context.Context, arg AttachInviteIden
 		&i.GroupIds,
 		&i.CreatedByAccountID,
 		&i.RequireLocalCredential,
+		&i.FederatedBrowserDigest,
 	)
 	return i, err
 }
@@ -125,7 +130,7 @@ const consumeEnrollment = `-- name: ConsumeEnrollment :one
 UPDATE enrollment
 SET consumed_at = now()
 WHERE token = $1 AND consumed_at IS NULL AND expires_at > now()
-RETURNING token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential
+RETURNING token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential, federated_browser_digest
 `
 
 // Atomic single-use consume. Returns the row only if it was unconsumed and unexpired.
@@ -154,6 +159,7 @@ func (q *Queries) ConsumeEnrollment(ctx context.Context, token string) (Enrollme
 		&i.GroupIds,
 		&i.CreatedByAccountID,
 		&i.RequireLocalCredential,
+		&i.FederatedBrowserDigest,
 	)
 	return i, err
 }
@@ -162,7 +168,7 @@ const consumeInviteEnrollment = `-- name: ConsumeInviteEnrollment :one
 UPDATE enrollment
 SET consumed_at = now()
 WHERE token = $1 AND intent = 'invite' AND consumed_at IS NULL AND expires_at > now()
-RETURNING token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential
+RETURNING token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential, federated_browser_digest
 `
 
 // Atomic single-use consume, intent-restricted to 'invite' AND unexpired. Used
@@ -194,6 +200,7 @@ func (q *Queries) ConsumeInviteEnrollment(ctx context.Context, token string) (En
 		&i.GroupIds,
 		&i.CreatedByAccountID,
 		&i.RequireLocalCredential,
+		&i.FederatedBrowserDigest,
 	)
 	return i, err
 }
@@ -255,7 +262,7 @@ func (q *Queries) CountPendingInvitationsByUpstreamIDP(ctx context.Context) ([]C
 }
 
 const getEnrollmentByToken = `-- name: GetEnrollmentByToken :one
-SELECT token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential FROM enrollment WHERE token = $1
+SELECT token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential, federated_browser_digest FROM enrollment WHERE token = $1
 `
 
 func (q *Queries) GetEnrollmentByToken(ctx context.Context, token string) (Enrollment, error) {
@@ -282,6 +289,7 @@ func (q *Queries) GetEnrollmentByToken(ctx context.Context, token string) (Enrol
 		&i.GroupIds,
 		&i.CreatedByAccountID,
 		&i.RequireLocalCredential,
+		&i.FederatedBrowserDigest,
 	)
 	return i, err
 }
@@ -294,7 +302,7 @@ INSERT INTO enrollment (
   require_local_credential
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-RETURNING token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential
+RETURNING token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential, federated_browser_digest
 `
 
 type InsertEnrollmentParams struct {
@@ -347,6 +355,7 @@ func (q *Queries) InsertEnrollment(ctx context.Context, arg InsertEnrollmentPara
 		&i.GroupIds,
 		&i.CreatedByAccountID,
 		&i.RequireLocalCredential,
+		&i.FederatedBrowserDigest,
 	)
 	return i, err
 }
@@ -386,7 +395,7 @@ func (q *Queries) ListInvitationGroups(ctx context.Context, groupIds []int32) ([
 }
 
 const listPendingInvitations = `-- name: ListPendingInvitations :many
-SELECT token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential FROM enrollment
+SELECT token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential, federated_browser_digest FROM enrollment
 WHERE intent = 'invite'
   AND consumed_at IS NULL
   AND expires_at > now()
@@ -431,6 +440,7 @@ func (q *Queries) ListPendingInvitations(ctx context.Context, arg ListPendingInv
 			&i.GroupIds,
 			&i.CreatedByAccountID,
 			&i.RequireLocalCredential,
+			&i.FederatedBrowserDigest,
 		); err != nil {
 			return nil, err
 		}
@@ -443,7 +453,7 @@ func (q *Queries) ListPendingInvitations(ctx context.Context, arg ListPendingInv
 }
 
 const lockInviteEnrollmentForUpdate = `-- name: LockInviteEnrollmentForUpdate :one
-SELECT token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential FROM enrollment
+SELECT token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential, federated_browser_digest FROM enrollment
 WHERE token = $1 AND intent = 'invite' AND consumed_at IS NULL AND expires_at > now()
 FOR UPDATE
 `
@@ -474,6 +484,7 @@ func (q *Queries) LockInviteEnrollmentForUpdate(ctx context.Context, token strin
 		&i.GroupIds,
 		&i.CreatedByAccountID,
 		&i.RequireLocalCredential,
+		&i.FederatedBrowserDigest,
 	)
 	return i, err
 }
@@ -482,7 +493,7 @@ const revokeInvitation = `-- name: RevokeInvitation :one
 UPDATE enrollment
 SET consumed_at = now()
 WHERE token = $1 AND intent = 'invite' AND consumed_at IS NULL
-RETURNING token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential
+RETURNING token, intent, target_account_id, template_role, template_attributes, expected_upstream_idp_slug, created_at, expires_at, consumed_at, federated_upstream_idp_id, federated_upstream_idp_slug, federated_upstream_iss, federated_upstream_sub, federated_display_name, federated_upstream_data, federated_avatar_url, template_username, group_ids, created_by_account_id, require_local_credential, federated_browser_digest
 `
 
 // Same DB effect as ConsumeEnrollment but intent-restricted to 'invite' so an
@@ -513,6 +524,7 @@ func (q *Queries) RevokeInvitation(ctx context.Context, token string) (Enrollmen
 		&i.GroupIds,
 		&i.CreatedByAccountID,
 		&i.RequireLocalCredential,
+		&i.FederatedBrowserDigest,
 	)
 	return i, err
 }

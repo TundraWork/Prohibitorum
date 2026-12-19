@@ -2110,7 +2110,7 @@ func TestResolverAttachInviteIdentityOnRequireLocal(t *testing.T) {
 		context.Background(),
 		genericProvider(federationoidc.ModeInviteOnly),
 		*goodTokens(),
-		federationoidc.ResolveContext{Intent: federationoidc.IntentInvite, EnrollmentToken: invite.Token},
+		federationoidc.ResolveContext{Intent: federationoidc.IntentInvite, EnrollmentToken: invite.Token, BrowserDigest: "browser-digest"},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -2120,7 +2120,8 @@ func TestResolverAttachInviteIdentityOnRequireLocal(t *testing.T) {
 		t.Fatalf("outcome = %+v", outcome)
 	}
 	if len(q.attachCalls) != 1 || q.attachCalls[0].Token != invite.Token ||
-		!q.attachCalls[0].FederatedUpstreamIdpSlug.Valid || q.attachCalls[0].FederatedUpstreamIdpSlug.String != "test-idp" {
+		!q.attachCalls[0].FederatedUpstreamIdpSlug.Valid || q.attachCalls[0].FederatedUpstreamIdpSlug.String != "test-idp" ||
+		q.attachCalls[0].FederatedBrowserDigest.String != "browser-digest" {
 		t.Fatalf("attach calls = %+v", q.attachCalls)
 	}
 	if !a.hasEvent("identity_verified") {
@@ -2145,7 +2146,7 @@ func TestResolverAttachInviteIdentityWhenProviderSignInOff(t *testing.T) {
 		context.Background(),
 		provider,
 		*goodTokens(),
-		federationoidc.ResolveContext{Intent: federationoidc.IntentInvite, EnrollmentToken: q.enrollmentByToken.Token},
+		federationoidc.ResolveContext{Intent: federationoidc.IntentInvite, EnrollmentToken: q.enrollmentByToken.Token, BrowserDigest: "browser-digest"},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -2179,7 +2180,7 @@ func TestResolverAttachInviteIdentityConflictRefuses(t *testing.T) {
 		context.Background(),
 		genericProvider(federationoidc.ModeInviteOnly),
 		*goodTokens(),
-		federationoidc.ResolveContext{Intent: federationoidc.IntentInvite, EnrollmentToken: invite.Token},
+		federationoidc.ResolveContext{Intent: federationoidc.IntentInvite, EnrollmentToken: invite.Token, BrowserDigest: "browser-digest"},
 	)
 	ae := authn.AsAuthError(err)
 	if ae == nil || ae.Code != "federation_identity_conflict" {
@@ -2233,7 +2234,7 @@ func TestResolverInviteRequirementReadFailsClosed(t *testing.T) {
 		context.Background(),
 		genericProvider(federationoidc.ModeInviteOnly),
 		*goodTokens(),
-		federationoidc.ResolveContext{Intent: federationoidc.IntentInvite, EnrollmentToken: q.enrollmentByToken.Token},
+		federationoidc.ResolveContext{Intent: federationoidc.IntentInvite, EnrollmentToken: q.enrollmentByToken.Token, BrowserDigest: "browser-digest"},
 	)
 	if err == nil {
 		t.Fatal("ResolveIdentity succeeded with an unreadable requirement")

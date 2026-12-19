@@ -437,6 +437,7 @@ func (s *Service) VerifyFlow(ctx context.Context, request AdvanceRequest) (*Comp
 		LinkAccountID:        state.LinkAccountID,
 		RequireLocalUsername: requireLocalUsername,
 		AccountLimitReached:  request.AccountLimitReached,
+		BrowserDigest:        state.BrowserDigest,
 	})
 	if err != nil {
 		usernameRequired := requireLocalUsername && errors.Is(err, ErrLocalUsernameRequired)
