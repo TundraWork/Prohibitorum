@@ -139,6 +139,10 @@ func (s *Server) handleEnrollmentPasswordTOTPVerifyHTTP(w http.ResponseWriter, r
 	defer tx.Rollback(r.Context()) //nolint:errcheck
 	qtx := tx.Queries()
 
+	if err := lockResetTarget(r.Context(), qtx, e); err != nil {
+		writeAuthErr(w, fmt.Errorf("enrollment/password-totp/verify: lock account: %w", err))
+		return
+	}
 	consumed, err := enrollment.ConsumeEnrollment(r.Context(), qtx, token)
 	if err != nil {
 		writeAuthErr(w, err)

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -235,5 +236,69 @@ func TestAdminSignInLocksListAndClearPostgres(t *testing.T) {
 	}
 	if _, err := s.throttle.Begin(ctx, targetID, "password"); err != nil {
 		t.Fatalf("still locked after clearing: %v", err)
+	}
+}
+
+// TestConcurrentResetCompletionsQueuePostgres: two reset links of one account
+// completed at the same time queue on the account row: one completes, the
+// other finds its link retired, and neither fails with a deadlock (PHB-206).
+func TestConcurrentResetCompletionsQueuePostgres(t *testing.T) {
+	s, targetID := newResetLinkPostgresServer(t, "user")
+	ctx := context.Background()
+	first := reissueResetLink(t, s, targetID)
+	second := "spare-" + first
+	if _, err := s.dbPool.Exec(ctx, `
+		INSERT INTO enrollment (token, intent, target_account_id, expires_at)
+		VALUES ($1, 'reset', $2, now() + interval '1 hour')`, second, targetID); err != nil {
+		t.Fatal(err)
+	}
+	for round := range 5 {
+		codes := make(chan int, 2)
+		start := make(chan struct{})
+		for _, token := range []string{first, second} {
+			go func() {
+				<-start
+				codes <- completePasswordTOTPReset(t, s, token)
+			}()
+		}
+		close(start)
+		a, b := <-codes, <-codes
+		if round == 0 {
+			if (a == http.StatusOK) == (b == http.StatusOK) || a == http.StatusInternalServerError || b == http.StatusInternalServerError {
+				t.Fatalf("concurrent completions answered %d and %d, want one 200 and one refusal", a, b)
+			}
+		} else if a == http.StatusOK || b == http.StatusOK {
+			t.Fatalf("a retired link completed a reset: %d, %d", a, b)
+		}
+	}
+}
+
+// TestReissueAndDisableQueuePostgres: reissuing a link while the account is
+// being disabled never deadlocks.
+func TestReissueAndDisableQueuePostgres(t *testing.T) {
+	s, targetID := newResetLinkPostgresServer(t, "user")
+	for range 10 {
+		done := make(chan error, 2)
+		go func() {
+			in := &reissueEnrollmentIn{}
+			in.Body.ID = targetID
+			_, err := s.handleReissueEnrollment(context.Background(), in)
+			done <- err
+		}()
+		go func() {
+			body, _ := json.Marshal(setAccountDisabledBody{ID: targetID, Disabled: true})
+			w := httptest.NewRecorder()
+			s.handleSetAccountDisabledHTTP(w, httptest.NewRequest(http.MethodPost, "/api/prohibitorum/accounts/set-disabled", bytes.NewReader(body)))
+			if w.Code != http.StatusOK {
+				done <- errors.New(w.Body.String())
+				return
+			}
+			done <- nil
+		}()
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Fatalf("reissue racing disable: %v", err)
+			}
+		}
 	}
 }

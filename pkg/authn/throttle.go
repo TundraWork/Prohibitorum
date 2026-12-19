@@ -181,7 +181,8 @@ func (t *Throttle) retryAfter(ctx context.Context, accountID int32, factor, buck
 
 // Succeeded clears the bucket: the credential was right.
 func (a *Attempt) Succeeded(ctx context.Context) {
-	_ = a.t.q.ResetAuthThrottle(ctx, db.ResetAuthThrottleParams{AccountID: a.accountID, Factor: a.factor, Bucket: a.bucket})
+	// Settled even if the request has ended: the credential was right.
+	_ = a.t.q.ResetAuthThrottle(context.WithoutCancel(ctx), db.ResetAuthThrottleParams{AccountID: a.accountID, Factor: a.factor, Bucket: a.bucket})
 }
 
 // Failed keeps the charge. When it leaves the bucket locked it records
@@ -205,8 +206,15 @@ func (a *Attempt) Failed(ctx context.Context) {
 	})
 }
 
-// NotChecked gives the charge back: the credential was never checked. The
-// lock the charge set stays, so a flood of unchecked attempts still waits.
+// NotChecked gives the charge back: the credential was never checked, or a
+// later step failed after a right one. When no other attempt was charged
+// since, the bucket returns to exactly how it was, lock included; otherwise
+// only the count is given back and the later charge's lock stands.
 func (a *Attempt) NotChecked(ctx context.Context) {
-	_ = a.t.q.ReleaseAuthAttempt(ctx, db.ReleaseAuthAttemptParams{AccountID: a.accountID, Factor: a.factor, Bucket: a.bucket})
+	_ = a.t.q.ReleaseAuthAttempt(context.WithoutCancel(ctx), db.ReleaseAuthAttemptParams{
+		AccountID: a.accountID,
+		Factor:    a.factor,
+		Bucket:    a.bucket,
+		Charged:   a.count,
+	})
 }

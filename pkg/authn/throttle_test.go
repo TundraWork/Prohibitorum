@@ -218,3 +218,28 @@ func TestThrottle_FailedRecordsTheLock(t *testing.T) {
 		t.Fatalf("detail = %+v", got[0].Detail)
 	}
 }
+
+// TestThrottle_NotCheckedLeavesNoLockBehind: an unchecked attempt that would
+// have set a lock (a correct credential refused for another reason, or no
+// hash slot) leaves the bucket as it was, so the owner is not locked out by
+// it.
+func TestThrottle_NotCheckedLeavesNoLockBehind(t *testing.T) {
+	th, store, _ := newThrottle(t, nil)
+	ctx := context.Background()
+	failures(t, th, ctx, 2)
+	a, err := th.Begin(ctx, 1, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row, _ := store.Row(1, "password"); !row.LockedUntil.Valid {
+		t.Fatal("the third charge set no lock; the test needs one")
+	}
+	a.NotChecked(ctx)
+	row, _ := store.Row(1, "password")
+	if row.FailedAttempts != 2 || row.LockedUntil.Valid {
+		t.Fatalf("after giving the charge back: %+v, want 2 attempts and no lock", row)
+	}
+	if _, err := th.Begin(ctx, 1, "password"); err != nil {
+		t.Fatalf("locked by an unchecked attempt: %v", err)
+	}
+}

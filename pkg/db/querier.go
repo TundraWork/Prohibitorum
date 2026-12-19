@@ -301,8 +301,12 @@ type Querier interface {
 	PruneTrustedBrowsers(ctx context.Context, arg PruneTrustedBrowsersParams) error
 	ReconcileRetiredSigningKeys(ctx context.Context) (int64, error)
 	RefreshVRChatOperatorSecret(ctx context.Context, arg RefreshVRChatOperatorSecretParams) (UpstreamIdp, error)
-	// Gives back a charge whose credential was never checked (no hash slot, or
-	// the request ended). The lock it set stays: it only shortens the next wait.
+	// Gives back a charge whose credential was never checked (no hash slot, the
+	// request ended, or a later step failed after a right credential). A charge is
+	// only taken while the bucket is unlocked, so when no other charge followed
+	// (the count is still the one this charge left, @charged) the lock it set is
+	// dropped too, restoring the bucket as it was. When another charge followed,
+	// that charge's lock stands and only the count is given back.
 	ReleaseAuthAttempt(ctx context.Context, arg ReleaseAuthAttemptParams) error
 	RemoveOIDCClientManager(ctx context.Context, arg RemoveOIDCClientManagerParams) (int64, error)
 	RemoveSAMLSPManager(ctx context.Context, arg RemoveSAMLSPManagerParams) (int64, error)

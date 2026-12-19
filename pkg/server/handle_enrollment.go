@@ -144,6 +144,23 @@ func (s *Server) beginEnrollmentTx(ctx context.Context) (enrollmentTx, error) {
 	return &pgEnrollmentTx{Tx: tx, queries: s.queries.WithTx(tx)}, nil
 }
 
+// lockResetTarget locks the account a reset link is for before the link is
+// consumed. Every path that touches an account's reset links (reissue,
+// disable, completion) takes the account row first and the enrollment rows
+// after, so two links completed together, or a completion racing a disable,
+// queue instead of deadlocking: the second completion then finds its link
+// retired by the first. A missing account is left to the reset branch, which
+// reports it.
+func lockResetTarget(ctx context.Context, q db.Querier, e *db.Enrollment) error {
+	if e.Intent != enrollment.IntentReset || !e.TargetAccountID.Valid {
+		return nil
+	}
+	if _, err := q.GetAccountByIDForUpdate(ctx, e.TargetAccountID.Int32); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return nil
+}
+
 // settleCompletedReset runs inside the transaction of a completed reset. The
 // owner now holds new credentials, so every other reset link for the account
 // is retired (a leaked or superseded one can no longer take the account over,
@@ -519,6 +536,10 @@ func (s *Server) handleEnrollmentCompleteHTTP(w http.ResponseWriter, r *http.Req
 
 	qtx := tx.Queries()
 
+	if err := lockResetTarget(r.Context(), qtx, preflight); err != nil {
+		writeAuthErr(w, fmt.Errorf("enrollment/complete: lock account: %w", err))
+		return
+	}
 	// Atomic consume: acquires a row-level lock via the conditional UPDATE,
 	// serializing concurrent /complete requests on the same token. One wins
 	// (gets the row), all others get pgx.ErrNoRows → enrollment_consumed.

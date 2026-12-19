@@ -983,25 +983,14 @@ func (s *Server) handleReissueEnrollment(ctx context.Context, in *reissueEnrollm
 		return nil, fmt.Errorf("handleReissueEnrollment: load: %w", err)
 	}
 
-	// The new link replaces every earlier one (PHB-206): retiring them and
-	// issuing the new one commit together, so there is never a moment with
-	// two usable links nor one with none after a failed issue.
+	// The new link replaces every earlier one (PHB-206), in one transaction.
 	id := in.Body.ID
-	tx, err := s.dbPool.Begin(ctx)
+	token, expiresAt, err := enrollment.IssueReplacingReset(ctx, s.dbPool, s.queries, id, 0)
 	if err != nil {
-		return nil, fmt.Errorf("handleReissueEnrollment: begin tx: %w", err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	qtx := s.queries.WithTx(tx)
-	if err := qtx.ConsumeResetEnrollmentsForAccount(ctx, id); err != nil {
-		return nil, fmt.Errorf("handleReissueEnrollment: retire earlier links: %w", err)
-	}
-	token, expiresAt, err := enrollment.IssueEnrollment(ctx, qtx, enrollment.IntentReset, &id, 0, nil)
-	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, authErrToHuma(authn.ErrAccountNotFound())
+		}
 		return nil, fmt.Errorf("handleReissueEnrollment: issue: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("handleReissueEnrollment: commit: %w", err)
 	}
 
 	sess := authn.SessionFromContext(ctx)

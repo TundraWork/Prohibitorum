@@ -124,8 +124,13 @@ func (s *ThrottleStore) ReleaseAuthAttempt(_ context.Context, arg db.ReleaseAuth
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := ThrottleKey{arg.AccountID, arg.Factor, arg.Bucket}
-	if cur, ok := s.rows[key]; ok && cur.FailedAttempts > 0 {
-		cur.FailedAttempts--
+	if cur, ok := s.rows[key]; ok {
+		if cur.FailedAttempts == arg.Charged {
+			cur.LockedUntil = pgtype.Timestamptz{}
+		}
+		if cur.FailedAttempts > 0 {
+			cur.FailedAttempts--
+		}
 		s.rows[key] = cur
 	}
 	return nil

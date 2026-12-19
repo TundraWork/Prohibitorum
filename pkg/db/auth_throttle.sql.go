@@ -136,20 +136,31 @@ func (q *Queries) PruneTrustedBrowsers(ctx context.Context, arg PruneTrustedBrow
 
 const releaseAuthAttempt = `-- name: ReleaseAuthAttempt :exec
 UPDATE auth_throttle
-SET failed_attempts = GREATEST(failed_attempts - 1, 0)
-WHERE account_id = $1 AND factor = $2 AND bucket = $3
+SET failed_attempts = GREATEST(failed_attempts - 1, 0),
+    locked_until = CASE WHEN failed_attempts = $1::int THEN NULL ELSE locked_until END
+WHERE account_id = $2 AND factor = $3 AND bucket = $4
 `
 
 type ReleaseAuthAttemptParams struct {
+	Charged   int32  `json:"charged"`
 	AccountID int32  `json:"accountId"`
 	Factor    string `json:"factor"`
 	Bucket    string `json:"bucket"`
 }
 
-// Gives back a charge whose credential was never checked (no hash slot, or
-// the request ended). The lock it set stays: it only shortens the next wait.
+// Gives back a charge whose credential was never checked (no hash slot, the
+// request ended, or a later step failed after a right credential). A charge is
+// only taken while the bucket is unlocked, so when no other charge followed
+// (the count is still the one this charge left, @charged) the lock it set is
+// dropped too, restoring the bucket as it was. When another charge followed,
+// that charge's lock stands and only the count is given back.
 func (q *Queries) ReleaseAuthAttempt(ctx context.Context, arg ReleaseAuthAttemptParams) error {
-	_, err := q.db.Exec(ctx, releaseAuthAttempt, arg.AccountID, arg.Factor, arg.Bucket)
+	_, err := q.db.Exec(ctx, releaseAuthAttempt,
+		arg.Charged,
+		arg.AccountID,
+		arg.Factor,
+		arg.Bucket,
+	)
 	return err
 }
 

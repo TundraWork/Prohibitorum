@@ -248,3 +248,37 @@ func DecodeTemplateAttributes(raw []byte) map[string]any {
 	}
 	return m
 }
+
+// TxBeginner opens a transaction: a pgx pool or connection.
+type TxBeginner interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// IssueReplacingReset issues a reset link for accountID that replaces every
+// earlier unused one (PHB-206): in one transaction it locks the account row,
+// retires the account's other reset links and inserts the new one. The
+// account row is locked first, as disabling the account does, so a reissue
+// and a disable running together queue instead of deadlocking. A missing
+// account is pgx.ErrNoRows.
+func IssueReplacingReset(ctx context.Context, conn TxBeginner, q *db.Queries, accountID int32, ttl time.Duration) (string, time.Time, error) {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("enrollment: begin: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	qtx := q.WithTx(tx)
+	if _, err := qtx.GetAccountByIDForUpdate(ctx, accountID); err != nil {
+		return "", time.Time{}, err
+	}
+	if err := qtx.ConsumeResetEnrollmentsForAccount(ctx, accountID); err != nil {
+		return "", time.Time{}, fmt.Errorf("enrollment: retire earlier reset links: %w", err)
+	}
+	token, expiresAt, err := IssueEnrollment(ctx, qtx, IntentReset, &accountID, ttl, nil)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", time.Time{}, fmt.Errorf("enrollment: commit: %w", err)
+	}
+	return token, expiresAt, nil
+}

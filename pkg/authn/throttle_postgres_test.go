@@ -122,3 +122,25 @@ func TestThrottleBucketsAndQuietPeriodPostgres(t *testing.T) {
 	}
 	a.NotChecked(stranger)
 }
+
+// TestThrottleReleaseRestoresTheBucketPostgres: giving back a charge that set
+// a lock removes the lock with it (the real SQL).
+func TestThrottleReleaseRestoresTheBucketPostgres(t *testing.T) {
+	q, _, account := throttlePostgres(t)
+	ctx := context.Background()
+	th := authn.NewThrottle(q, []time.Duration{0, 15 * time.Minute}, nil)
+	a, err := th.Begin(ctx, account, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Failed(ctx)
+	a, err = th.Begin(ctx, account, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.NotChecked(ctx)
+	row, err := q.GetAuthThrottle(ctx, db.GetAuthThrottleParams{AccountID: account, Factor: "password", Bucket: ""})
+	if err != nil || row.FailedAttempts != 1 || row.LockedUntil.Valid {
+		t.Fatalf("after release: %+v (%v), want 1 attempt and no lock", row, err)
+	}
+}
