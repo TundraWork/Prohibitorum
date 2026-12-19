@@ -328,7 +328,9 @@ describe("the access lists", () => {
 describe("the sign-in locks", () => {
   it("say there is none when nothing is locked", async () => {
     await openAccount(accountFixture());
-    expect(await screen.findByText("No locked sign-in methods")).toBeVisible();
+    expect(
+      await screen.findByText("No sign-in methods are currently locked"),
+    ).toBeVisible();
     expect(screen.queryByRole("button", { name: "Unlock sign-in" })).toBeNull();
   });
 
@@ -361,7 +363,11 @@ describe("the sign-in locks", () => {
     ).closest("section") as HTMLElement;
     expect(await within(section).findByText("Password")).toBeVisible();
     expect(within(section).getByText("Failed attempts: 13")).toBeVisible();
-    expect(within(section).getByText("Other browsers")).toBeVisible();
+    expect(
+      within(section).getByText(
+        "Applies to: browsers not previously used to sign in to this account",
+      ),
+    ).toBeVisible();
 
     await user.click(
       within(section).getByRole("button", { name: "Unlock sign-in" }),
@@ -376,7 +382,9 @@ describe("the sign-in locks", () => {
       api.sent("POST", `${base}/accounts/sign-in-locks/clear`)[0]?.body,
     ).toEqual({ id: account.id });
     expect(
-      await within(section).findByText("No locked sign-in methods"),
+      await within(section).findByText(
+        "No sign-in methods are currently locked",
+      ),
     ).toBeVisible();
   });
 });

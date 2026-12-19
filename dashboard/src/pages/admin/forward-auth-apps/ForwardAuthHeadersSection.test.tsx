@@ -116,7 +116,7 @@ describe("the headers table", () => {
 });
 
 describe("the username warning", () => {
-  const warning = "Usernames can be reused";
+  const warning = "A username may be reused by a new account";
 
   it("shows while Remote-User is the username, and not for another source", async () => {
     const user = userEvent.setup();

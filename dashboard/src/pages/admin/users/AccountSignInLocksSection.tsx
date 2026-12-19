@@ -65,8 +65,8 @@ export function AccountSignInLocksSection({
       title={<Trans id="admin.user.sign-in-locks.title">Sign-in locks</Trans>}
       description={
         <Trans id="admin.user.sign-in-locks.description">
-          Sign-in methods locked after repeated failed attempts. Locks expire
-          automatically.
+          Sign-in methods that have been locked after repeated failed attempts.
+          Each lock is lifted automatically at the time shown.
         </Trans>
       }
       label={t({
@@ -78,7 +78,7 @@ export function AccountSignInLocksSection({
       empty={
         <ItemListEmpty>
           <Trans id="admin.user.sign-in-locks.empty">
-            No locked sign-in methods
+            No sign-in methods are currently locked
           </Trans>
         </ItemListEmpty>
       }
@@ -114,11 +114,13 @@ export function AccountSignInLocksSection({
               </Trans>,
               lock.knownBrowser ? (
                 <Trans key="scope" id="admin.user.sign-in-locks.known-browser">
-                  Previously used browser
+                  Applies to: a browser previously used to sign in to this
+                  account
                 </Trans>
               ) : (
                 <Trans key="scope" id="admin.user.sign-in-locks.other-browsers">
-                  Other browsers
+                  Applies to: browsers not previously used to sign in to this
+                  account
                 </Trans>
               ),
             ]}

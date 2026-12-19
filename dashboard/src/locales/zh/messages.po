@@ -427,6 +427,11 @@ msgid "error.username_immutable"
 msgstr "账号创建后，用户名不可更改。"
 
 #. js-lingui-explicit-id
+#: src/components/custom/UsernameIdentifierNotice.tsx
+msgid "principal-source.username.warning.title"
+msgstr "用户名可能被新账号重新使用"
+
+#. js-lingui-explicit-id
 #: src/components/custom/AppAccessSection.tsx
 #: src/pages/admin/forward-auth-apps/AdminForwardAuthAppNew.tsx
 #: src/pages/admin/oidc-applications/AdminOidcApplicationNew.tsx
@@ -931,11 +936,6 @@ msgid "login.reset.warning"
 msgstr "重设成功后，旧身份验证器和所有旧恢复码都会失效。"
 
 #. js-lingui-explicit-id
-#: src/components/custom/UsernameIdentifierNotice.tsx
-msgid "principal-source.username.warning.body"
-msgstr "账号删除后，其用户名可被新账号注册，应用会将新账号识别为原用户。建议改用账号 ID。"
-
-#. js-lingui-explicit-id
 #: src/pages/devices/PairDeviceDialog.tsx
 msgid "devices.review.consequence"
 msgstr "批准后，此设备将登录你的账号。"
@@ -1397,6 +1397,16 @@ msgstr "你授权的应用将通过此 ID 识别你。"
 #: src/pages/security/TokensPanel.tsx
 msgid "security.tokens.access.selected_apps"
 msgstr "你选择的应用"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.known-browser"
+msgstr "适用范围：一个曾登录此账号的浏览器"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.other-browsers"
+msgstr "适用范围：未曾登录此账号的浏览器"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/groups/GroupExplainFrame.tsx
@@ -3582,6 +3592,11 @@ msgid "admin.group.rule.reason.max_children_exceeded"
 msgstr "每个条件组最多包含 32 个条件。"
 
 #. js-lingui-explicit-id
+#: src/components/custom/principal-sources.ts
+msgid "principal-source.username.hint"
+msgstr "便于识别。账号删除后，其用户名可能被新账号注册。"
+
+#. js-lingui-explicit-id
 #: src/pages/admin/users/AccountProfileSection.tsx
 msgid "admin.user.profile.description"
 msgstr "修改账号的显示名称、角色和属性，或查看其 OIDC Subject。"
@@ -4513,11 +4528,6 @@ msgstr "HTTP {httpStatus}"
 #: src/pages/admin/settings/sign-in-page/ColorControl.tsx
 msgid "settings.sign-in.color.hue"
 msgstr "色相"
-
-#. js-lingui-explicit-id
-#: src/components/custom/principal-sources.ts
-msgid "principal-source.username.hint"
-msgstr "易于识别。账号删除后可被重新注册。"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/settings/GeneralPanel.tsx
@@ -5948,11 +5958,6 @@ msgid "admin.user.identities.empty"
 msgstr "还没有绑定的身份"
 
 #. js-lingui-explicit-id
-#: src/pages/admin/users/AccountSignInLocksSection.tsx
-msgid "admin.user.sign-in-locks.empty"
-msgstr "没有锁定的登录方式"
-
-#. js-lingui-explicit-id
 #: src/components/custom/AppManagersSection.tsx
 msgid "app.managers.empty"
 msgstr "还没有指派应用管理员"
@@ -6021,6 +6026,11 @@ msgstr "没有收到服务器的响应。"
 #: src/pages/admin/saml-applications/AdminSamlApplications.tsx
 msgid "admin.saml-apps.empty"
 msgstr "还没有 SAML 应用"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.empty"
+msgstr "目前没有被锁定的登录方式"
 
 #. js-lingui-explicit-id
 #: src/pages/devices/DeviceSessionList.tsx
@@ -6486,11 +6496,6 @@ msgid "account_menu.others"
 msgstr "其他账号"
 
 #. js-lingui-explicit-id
-#: src/pages/admin/users/AccountSignInLocksSection.tsx
-msgid "admin.user.sign-in-locks.other-browsers"
-msgstr "其他浏览器"
-
-#. js-lingui-explicit-id
 #: src/pages/profile/AvatarPanel.tsx
 msgid "profile.avatar.description"
 msgstr "其他人及你授权的应用将可以看到你设置的头像。"
@@ -6806,11 +6811,6 @@ msgstr "预览尺寸"
 #: src/pages/admin/settings/sign-in-page/SignInPageEditor.tsx
 msgid "settings.sign-in.preview.theme"
 msgstr "预览主题"
-
-#. js-lingui-explicit-id
-#: src/pages/admin/users/AccountSignInLocksSection.tsx
-msgid "admin.user.sign-in-locks.known-browser"
-msgstr "曾登录的浏览器"
 
 #. js-lingui-explicit-id
 #: src/pages/profile/EmailsPanel.tsx
@@ -8735,7 +8735,7 @@ msgstr "登录锁定"
 #. js-lingui-explicit-id
 #: src/pages/admin/users/AccountSignInLocksSection.tsx
 msgid "admin.user.sign-in-locks.description"
-msgstr "因多次验证失败而锁定的登录方式，到期自动解除。"
+msgstr "因多次验证失败而被锁定的登录方式。每项锁定将于所示时间自动解除。"
 
 #. js-lingui-explicit-id
 #: src/components/custom/ObjectHeader.tsx
@@ -11309,11 +11309,6 @@ msgid "admin.users.search.placeholder"
 msgstr "用户名或显示名称"
 
 #. js-lingui-explicit-id
-#: src/components/custom/UsernameIdentifierNotice.tsx
-msgid "principal-source.username.warning.title"
-msgstr "用户名可能被重复使用"
-
-#. js-lingui-explicit-id
 #: src/api/errors.ts
 msgid "error.invalid_username"
 msgstr "用户名须为 2–32 个字符，只能包含小写字母、数字、下划线和连字符。"
@@ -11790,6 +11785,11 @@ msgstr "Web API 密钥"
 #: src/pages/admin/identity-providers/ProviderCredentialsSection.tsx
 msgid "admin.federation.credentials.steam.label"
 msgstr "Web API 密钥"
+
+#. js-lingui-explicit-id
+#: src/components/custom/UsernameIdentifierNotice.tsx
+msgid "principal-source.username.warning.body"
+msgstr "账号删除后，其用户名可供新账号注册。若新账号注册了相同的用户名，此应用会将其识别为原用户。建议使用不会变更的账号 ID 来识别用户。"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/identity-providers/AdminIdentityProviderNew.tsx

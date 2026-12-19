@@ -427,6 +427,11 @@ msgid "error.username_immutable"
 msgstr "A username cannot be changed once the account exists."
 
 #. js-lingui-explicit-id
+#: src/components/custom/UsernameIdentifierNotice.tsx
+msgid "principal-source.username.warning.title"
+msgstr "A username may be reused by a new account"
+
+#. js-lingui-explicit-id
 #: src/components/custom/AppAccessSection.tsx
 #: src/pages/admin/forward-auth-apps/AdminForwardAuthAppNew.tsx
 #: src/pages/admin/oidc-applications/AdminOidcApplicationNew.tsx
@@ -931,11 +936,6 @@ msgid "login.reset.warning"
 msgstr "After a successful reset, your old authenticator and all old recovery codes will stop working."
 
 #. js-lingui-explicit-id
-#: src/components/custom/UsernameIdentifierNotice.tsx
-msgid "principal-source.username.warning.body"
-msgstr "After an account is deleted, its username can be registered by a new account, which this application will treat as the original user. Use the account ID instead."
-
-#. js-lingui-explicit-id
 #: src/pages/devices/PairDeviceDialog.tsx
 msgid "devices.review.consequence"
 msgstr "After approval, this device is signed in to your account."
@@ -1397,6 +1397,16 @@ msgstr "Applications you authorize identify you by this ID."
 #: src/pages/security/TokensPanel.tsx
 msgid "security.tokens.access.selected_apps"
 msgstr "Applications you choose"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.known-browser"
+msgstr "Applies to: a browser previously used to sign in to this account"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.other-browsers"
+msgstr "Applies to: browsers not previously used to sign in to this account"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/groups/GroupExplainFrame.tsx
@@ -3582,6 +3592,11 @@ msgid "admin.group.rule.reason.max_children_exceeded"
 msgstr "Each group can contain at most 32 conditions."
 
 #. js-lingui-explicit-id
+#: src/components/custom/principal-sources.ts
+msgid "principal-source.username.hint"
+msgstr "Easy to recognize. When an account is deleted, its username may be registered by a new account."
+
+#. js-lingui-explicit-id
 #: src/pages/admin/users/AccountProfileSection.tsx
 msgid "admin.user.profile.description"
 msgstr "Edit the account's display name, role and attributes, or view its OIDC subject."
@@ -4513,11 +4528,6 @@ msgstr "HTTP {httpStatus}"
 #: src/pages/admin/settings/sign-in-page/ColorControl.tsx
 msgid "settings.sign-in.color.hue"
 msgstr "Hue"
-
-#. js-lingui-explicit-id
-#: src/components/custom/principal-sources.ts
-msgid "principal-source.username.hint"
-msgstr "Human-readable. Can be reused after the account is deleted."
 
 #. js-lingui-explicit-id
 #: src/pages/admin/settings/GeneralPanel.tsx
@@ -5948,11 +5958,6 @@ msgid "admin.user.identities.empty"
 msgstr "No linked identities"
 
 #. js-lingui-explicit-id
-#: src/pages/admin/users/AccountSignInLocksSection.tsx
-msgid "admin.user.sign-in-locks.empty"
-msgstr "No locked sign-in methods"
-
-#. js-lingui-explicit-id
 #: src/components/custom/AppManagersSection.tsx
 msgid "app.managers.empty"
 msgstr "No managers assigned yet"
@@ -6021,6 +6026,11 @@ msgstr "No response was received from the server."
 #: src/pages/admin/saml-applications/AdminSamlApplications.tsx
 msgid "admin.saml-apps.empty"
 msgstr "No SAML applications yet"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.empty"
+msgstr "No sign-in methods are currently locked"
 
 #. js-lingui-explicit-id
 #: src/pages/devices/DeviceSessionList.tsx
@@ -6486,11 +6496,6 @@ msgid "account_menu.others"
 msgstr "Other accounts"
 
 #. js-lingui-explicit-id
-#: src/pages/admin/users/AccountSignInLocksSection.tsx
-msgid "admin.user.sign-in-locks.other-browsers"
-msgstr "Other browsers"
-
-#. js-lingui-explicit-id
 #: src/pages/profile/AvatarPanel.tsx
 msgid "profile.avatar.description"
 msgstr "Other people and the applications you authorize can see the picture you set."
@@ -6806,11 +6811,6 @@ msgstr "Preview size"
 #: src/pages/admin/settings/sign-in-page/SignInPageEditor.tsx
 msgid "settings.sign-in.preview.theme"
 msgstr "Preview theme"
-
-#. js-lingui-explicit-id
-#: src/pages/admin/users/AccountSignInLocksSection.tsx
-msgid "admin.user.sign-in-locks.known-browser"
-msgstr "Previously used browser"
 
 #. js-lingui-explicit-id
 #: src/pages/profile/EmailsPanel.tsx
@@ -8735,7 +8735,7 @@ msgstr "Sign-in locks"
 #. js-lingui-explicit-id
 #: src/pages/admin/users/AccountSignInLocksSection.tsx
 msgid "admin.user.sign-in-locks.description"
-msgstr "Sign-in methods locked after repeated failed attempts. Locks expire automatically."
+msgstr "Sign-in methods that have been locked after repeated failed attempts. Each lock is lifted automatically at the time shown."
 
 #. js-lingui-explicit-id
 #: src/components/custom/ObjectHeader.tsx
@@ -11309,11 +11309,6 @@ msgid "admin.users.search.placeholder"
 msgstr "Username or display name"
 
 #. js-lingui-explicit-id
-#: src/components/custom/UsernameIdentifierNotice.tsx
-msgid "principal-source.username.warning.title"
-msgstr "Usernames can be reused"
-
-#. js-lingui-explicit-id
 #: src/api/errors.ts
 msgid "error.invalid_username"
 msgstr "Usernames must be 2–32 characters and use only lowercase letters, digits, underscores and hyphens."
@@ -11790,6 +11785,11 @@ msgstr "Web API key"
 #: src/pages/admin/identity-providers/ProviderCredentialsSection.tsx
 msgid "admin.federation.credentials.steam.label"
 msgstr "Web API key"
+
+#. js-lingui-explicit-id
+#: src/components/custom/UsernameIdentifierNotice.tsx
+msgid "principal-source.username.warning.body"
+msgstr "When an account is deleted, its username becomes available for new accounts to register. If a new account registers the same username, this application will identify it as the original user. We recommend identifying users by account ID, which never changes."
 
 #. js-lingui-explicit-id
 #: src/pages/admin/identity-providers/AdminIdentityProviderNew.tsx
