@@ -1,4 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
+import type { ReactNode } from "react";
 import { SwitchField } from "@/components/custom/FormFields";
 import { UriList } from "@/components/custom/UriList";
 
@@ -8,8 +9,15 @@ import { UriList } from "@/components/custom/UriList";
  * of the same name, as `OidcScopesField` does.
  */
 
-/** The addresses a client may send people back to; never fewer than one. */
-export function RedirectUriList() {
+/**
+ * The addresses a client may send people back to; never fewer than one.
+ * `lockedReason` draws them read-only with that sentence as the description.
+ */
+export function RedirectUriList({
+  lockedReason,
+}: {
+  lockedReason?: ReactNode;
+} = {}) {
   const { t } = useLingui();
   return (
     <UriList
@@ -17,6 +25,8 @@ export function RedirectUriList() {
         id: "admin.oidc-apps.field.redirects",
         message: "Redirect URIs",
       })}
+      description={lockedReason}
+      isReadOnly={lockedReason !== undefined}
       addLabel={<Trans id="admin.oidc-apps.uri.add">Add address</Trans>}
       placeholder="https://app.example.com/callback"
       minRows={1}
@@ -51,16 +61,33 @@ export function PkceSwitch({ isPublic }: { isPublic: boolean }) {
   );
 }
 
-/** Whether the account approves the scopes before being signed in. */
-export function ConsentSwitch() {
+/**
+ * Whether the account approves the scopes before being signed in. Locked, like
+ * the PKCE switch of a public client, with `lockedReason` beside the hint.
+ */
+export function ConsentSwitch({
+  lockedReason,
+}: {
+  lockedReason?: ReactNode;
+} = {}) {
+  const hint = (
+    <Trans id="admin.oidc-apps.field.consent.hint">
+      Ask users to approve the requested scopes before signing in.
+    </Trans>
+  );
   return (
     <SwitchField
       label={<Trans id="admin.oidc-apps.field.consent">Require consent</Trans>}
       description={
-        <Trans id="admin.oidc-apps.field.consent.hint">
-          Ask users to approve the requested scopes before signing in.
-        </Trans>
+        lockedReason === undefined ? (
+          hint
+        ) : (
+          <>
+            {hint} {lockedReason}
+          </>
+        )
       }
+      isDisabled={lockedReason !== undefined}
     />
   );
 }

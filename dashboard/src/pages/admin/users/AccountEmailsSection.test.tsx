@@ -5,10 +5,13 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { accountEmailsQueryOptions } from "@/api/queries";
+import { resetSudo, type SudoRequest } from "@/api/sudo";
+import { sudoReason } from "@/api/sudo-reasons";
 import { createQueryClient } from "@/app/query-client";
 import { i18n } from "@/i18n";
 import { AccountEmailsSection } from "@/pages/admin/users/AccountEmailsSection";
 import type { EmailAddress } from "@/pages/profile/EmailsPanel";
+import { mountSudo } from "@/test/sudo";
 
 const fetchBoundary = vi.fn<(request: Request) => Promise<Response>>();
 const notifyError = vi.fn<(error: unknown) => void>();
@@ -22,9 +25,13 @@ beforeEach(() => {
   notifySuccess.mockReset();
   vi.stubGlobal("fetch", fetchBoundary);
   queryClient = createQueryClient(notifyError, notifySuccess);
+  // Vouching for an address asks for sudo; the window is open unless a test
+  // closes it.
+  mountSudo(queryClient, { fresh: true });
 });
 
 afterEach(() => {
+  resetSudo();
   queryClient.clear();
   vi.unstubAllGlobals();
 });
@@ -264,5 +271,125 @@ describe("AccountEmailsSection", () => {
     expect(within(menu).getAllByRole("menuitem")).toHaveLength(1);
     // Remove is the menu's only action, so no divider sits above it.
     expect(within(menu).queryByRole("separator")).not.toBeInTheDocument();
+  });
+});
+
+describe("with the sudo window closed", () => {
+  let prompts: SudoRequest[];
+  beforeEach(() => {
+    resetSudo();
+    prompts = mountSudo(queryClient, { fresh: false });
+  });
+
+  function writes(): string[] {
+    return fetchBoundary.mock.calls
+      .map(([request]) => request)
+      .filter((request) => request.method !== "GET")
+      .map((request) => `${request.method} ${new URL(request.url).pathname}`);
+  }
+
+  const unverified = fixture({
+    id: 2,
+    address: "spare@example.test",
+    verified: false,
+    primary: false,
+    verifiedVia: undefined,
+    verifiedBy: undefined,
+    verifiedAt: undefined,
+  });
+
+  async function removeRow(address: string) {
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: `More actions for ${address}` }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Remove",
+      }),
+    );
+  }
+
+  it("asks for sudo before confirming an address as verified", async () => {
+    const user = userEvent.setup();
+    mount([unverified]);
+    await user.click(
+      screen.getByRole("button", {
+        name: "More actions for spare@example.test",
+      }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Confirm as verified/ }),
+    );
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Confirm as verified",
+      }),
+    );
+
+    await waitFor(() => expect(prompts).toHaveLength(1));
+    expect(prompts[0]?.reason).toBe(sudoReason.confirmAccountEmail);
+    expect(writes()).toEqual([]);
+  });
+
+  it("asks for sudo before removing a verified address", async () => {
+    mount([fixture()]);
+    await removeRow("member@example.test");
+
+    await waitFor(() => expect(prompts).toHaveLength(1));
+    expect(prompts[0]?.reason).toBe(sudoReason.removeVerifiedAccountEmail);
+    expect(writes()).toEqual([]);
+  });
+
+  it("removes an unverified address without asking", async () => {
+    mount([fixture(), unverified]);
+    await removeRow("spare@example.test");
+
+    await waitFor(() =>
+      expect(writes()).toEqual([
+        "DELETE /api/prohibitorum/accounts/7/emails/2",
+      ]),
+    );
+    expect(prompts).toEqual([]);
+  });
+
+  it("adds an unverified address without asking, and a verified one only after", async () => {
+    const user = userEvent.setup();
+    mount([fixture()], (request) =>
+      request.method === "POST"
+        ? Response.json(
+            fixture({ id: 3, address: "new@example.test", primary: false }),
+          )
+        : undefined,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Add address" }));
+    let dialog = await screen.findByRole("dialog");
+    await user.type(
+      within(dialog).getByRole("textbox", { name: "Address" }),
+      "new@example.test",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() =>
+      expect(writes()).toEqual(["POST /api/prohibitorum/accounts/7/emails"]),
+    );
+    expect(prompts).toEqual([]);
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(screen.getByRole("button", { name: "Add address" }));
+    dialog = await screen.findByRole("dialog");
+    await user.type(
+      within(dialog).getByRole("textbox", { name: "Address" }),
+      "other@example.test",
+    );
+    await user.click(
+      within(dialog).getByRole("checkbox", { name: "Confirm as verified" }),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+    await waitFor(() => expect(prompts).toHaveLength(1));
+    expect(prompts[0]?.reason).toBe(sudoReason.addVerifiedAccountEmail);
+    expect(writes()).toHaveLength(1);
   });
 });

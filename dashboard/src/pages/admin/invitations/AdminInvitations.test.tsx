@@ -2,6 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sudoReason } from "@/api/sudo-reasons";
 import { createQueryClient } from "@/app/query-client";
 import { i18n } from "@/i18n";
 import {
@@ -14,6 +15,7 @@ import {
 } from "@/test/app";
 import { providerFixture } from "@/test/identity-provider";
 import { invitationFixture } from "@/test/invitation";
+import { mountSudo } from "@/test/sudo";
 
 const notifyError = vi.fn<(error: unknown) => void>();
 let queryClient: QueryClient;
@@ -52,6 +54,8 @@ function serve(
     [`GET ${listPath}`]: list,
     [`GET ${base}/identity-providers`]: () =>
       Response.json({ items: [providerFixture()] }),
+    [`GET ${base}/me/sudo/methods`]: () =>
+      Response.json({ methods: ["password_totp"], fresh: true }),
     ...extra,
   });
 }
@@ -318,5 +322,112 @@ describe("revoking", () => {
 
     expect(await screen.findByRole("alert")).toBeVisible();
     expect(notifyError).not.toHaveBeenCalled();
+  });
+});
+
+describe("an administrator invitation read outside the sudo window", () => {
+  // The server leaves the token and the link off such a row.
+  const redacted = invitationFixture({
+    token: undefined,
+    url: undefined,
+    role: "admin",
+    username: "dana",
+  });
+  const revealed = invitationFixture({
+    token: "tok-admin",
+    url: "https://test/enroll/tok-admin",
+    role: "admin",
+    username: "dana",
+  });
+  const notice =
+    "Viewing administrator invitation links requires identity verification.";
+
+  it("says why its link is missing and offers to verify in its place", async () => {
+    await mount(serve(page([plain, redacted])));
+    const table = await screen.findByRole("table", { name: "Invitations" });
+
+    expect(screen.getByText(notice)).toBeVisible();
+    const row = within(table).getByText("@dana").closest("tr");
+    if (row === null) throw new Error("no row");
+    const verify = within(row).getByRole("button", {
+      name: "Verify identity to view the registration link for dana",
+    });
+    expect(verify).toHaveTextContent("Verify identity");
+    expect(within(row).queryByRole("button", { name: /^Copy/ })).toBeNull();
+    expect(within(row).queryByRole("button", { name: /^Revoke/ })).toBeNull();
+    // The ordinary invitation beside it keeps both.
+    expect(
+      within(table).getAllByRole("button", { name: /^Copy/ }),
+    ).toHaveLength(1);
+    expect(
+      within(table).getAllByRole("button", { name: /^Revoke/ }),
+    ).toHaveLength(1);
+  });
+
+  it("draws no notice when every link is there", async () => {
+    await mount(serve(page([plain, revealed])));
+    await screen.findByRole("table", { name: "Invitations" });
+
+    expect(screen.queryByText(notice)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Verify identity/ })).toBe(
+      null,
+    );
+  });
+
+  it("asks for sudo before reading the list again while the window is closed", async () => {
+    const user = userEvent.setup();
+    const { api } = await mount(serve(page([redacted])));
+    const prompts = mountSudo(queryClient, { fresh: false });
+    const reads = api.sent("GET", listPath).length;
+
+    await user.click(
+      await screen.findByRole("button", { name: /^Verify identity/ }),
+    );
+
+    await waitFor(() => expect(prompts).toHaveLength(1));
+    expect(prompts[0]?.reason).toBe(sudoReason.viewAdminInvitationLinks);
+    expect(api.sent("GET", listPath)).toHaveLength(reads);
+  });
+
+  it("reads the list again inside an open window and then offers copy and revoke", async () => {
+    const user = userEvent.setup();
+    let open = false;
+    const api = serve(() =>
+      Response.json({ items: [open ? revealed : redacted], nextCursor: "" }),
+    );
+    await mount(api);
+    const prompts = mountSudo(queryClient, { fresh: true });
+    open = true;
+    const writeText = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockResolvedValue();
+
+    await user.click(
+      await screen.findByRole("button", { name: /^Verify identity/ }),
+    );
+
+    const copy = await screen.findByRole("button", {
+      name: "Copy the registration link for dana",
+    });
+    expect(prompts).toEqual([]);
+    expect(screen.queryByText(notice)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Revoke the invitation for dana" }),
+    ).toBeVisible();
+    await user.click(copy);
+    expect(writeText).toHaveBeenCalledWith("https://test/enroll/tok-admin");
+  });
+
+  it("asks for sudo when the window the console thought was open had closed", async () => {
+    const user = userEvent.setup();
+    await mount(serve(page([redacted])));
+    const prompts = mountSudo(queryClient, { fresh: true });
+
+    await user.click(
+      await screen.findByRole("button", { name: /^Verify identity/ }),
+    );
+
+    await waitFor(() => expect(prompts).toHaveLength(1));
+    expect(prompts[0]?.reason).toBe(sudoReason.viewAdminInvitationLinks);
   });
 });

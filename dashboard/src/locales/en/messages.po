@@ -6339,6 +6339,21 @@ msgid "app.access.restrict.body"
 msgstr "Only accounts in the selected user groups can use this application. Until you select one, no one can."
 
 #. js-lingui-explicit-id
+#: src/pages/admin/forward-auth-apps/ForwardAuthServiceSection.tsx
+msgid "admin.forward-auth-apps.field.host.locked"
+msgstr "Only an administrator can change the hostname."
+
+#. js-lingui-explicit-id
+#: src/pages/admin/oidc-applications/ClientConfigSection.tsx
+msgid "admin.oidc-apps.field.redirects.locked"
+msgstr "Only an administrator can change the redirect URIs of an application that does not require consent."
+
+#. js-lingui-explicit-id
+#: src/pages/admin/oidc-applications/ClientConfigSection.tsx
+msgid "admin.oidc-apps.field.consent.locked"
+msgstr "Only an administrator can change this setting."
+
+#. js-lingui-explicit-id
 #: src/pages/admin/identity-providers/provider-options.ts
 msgid "admin.federation.mode.invite.hint"
 msgstr "Only linked accounts can sign in. New accounts require an invitation."
@@ -11541,6 +11556,21 @@ msgid "enroll.password_totp.finish"
 msgstr "Verify and finish"
 
 #. js-lingui-explicit-id
+#: src/pages/admin/invitations/AdminInvitations.tsx
+msgid "admin.invitations.reveal.action"
+msgstr "Verify identity"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/invitations/AdminInvitations.tsx
+msgid "admin.invitations.reveal.named"
+msgstr "Verify identity to view the registration link for {name}"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/invitations/AdminInvitations.tsx
+msgid "admin.invitations.reveal.unnamed"
+msgstr "Verify identity to view the registration link without a username"
+
+#. js-lingui-explicit-id
 #: src/pages/profile/EmailsPanel.tsx
 msgid "profile.emails.verify_later"
 msgstr "Verify later"
@@ -11597,8 +11627,18 @@ msgstr "Verify your identity to add a passkey to this account."
 
 #. js-lingui-explicit-id
 #: src/api/sudo-reasons.ts
+msgid "sudo.reason.add-verified-account-email"
+msgstr "Verify your identity to add a verified address to this account."
+
+#. js-lingui-explicit-id
+#: src/api/sudo-reasons.ts
 msgid "sudo.reason.approve-device"
 msgstr "Verify your identity to approve this device."
+
+#. js-lingui-explicit-id
+#: src/api/sudo-reasons.ts
+msgid "sudo.reason.set-account-email-primary"
+msgstr "Verify your identity to change this account's primary address."
 
 #. js-lingui-explicit-id
 #: src/api/sudo-reasons.ts
@@ -11607,8 +11647,18 @@ msgstr "Verify your identity to change this account's role."
 
 #. js-lingui-explicit-id
 #: src/api/sudo-reasons.ts
+msgid "sudo.reason.update-identity-provider"
+msgstr "Verify your identity to change this provider's settings."
+
+#. js-lingui-explicit-id
+#: src/api/sudo-reasons.ts
 msgid "sudo.reason.change-password"
 msgstr "Verify your identity to change your password."
+
+#. js-lingui-explicit-id
+#: src/api/sudo-reasons.ts
+msgid "sudo.reason.confirm-account-email"
+msgstr "Verify your identity to confirm this address as verified."
 
 #. js-lingui-explicit-id
 #: src/api/sudo-reasons.ts
@@ -11637,6 +11687,11 @@ msgstr "Verify your identity to generate a signing key."
 
 #. js-lingui-explicit-id
 #: src/api/sudo-reasons.ts
+msgid "sudo.reason.invite-admin"
+msgstr "Verify your identity to invite an administrator."
+
+#. js-lingui-explicit-id
+#: src/api/sudo-reasons.ts
 msgid "sudo.reason.reissue-enrollment"
 msgstr "Verify your identity to issue a new registration link."
 
@@ -11649,6 +11704,11 @@ msgstr "Verify your identity to link this identity."
 #: src/api/sudo-reasons.ts
 msgid "sudo.reason.delete-passkey"
 msgstr "Verify your identity to remove this passkey."
+
+#. js-lingui-explicit-id
+#: src/api/sudo-reasons.ts
+msgid "sudo.reason.remove-verified-account-email"
+msgstr "Verify your identity to remove this verified address."
 
 #. js-lingui-explicit-id
 #: src/api/sudo-reasons.ts
@@ -11701,6 +11761,11 @@ msgid "sudo.reason.clear-sign-in-locks"
 msgstr "Verify your identity to unlock this account's sign-in."
 
 #. js-lingui-explicit-id
+#: src/api/sudo-reasons.ts
+msgid "sudo.reason.view-admin-invitation-links"
+msgstr "Verify your identity to view administrator invitation links."
+
+#. js-lingui-explicit-id
 #: src/pages/public/FederationFlow.tsx
 msgid "federation_flow.proof.form"
 msgstr "Verify your profile"
@@ -11744,6 +11809,11 @@ msgstr "View the devices signed in to this account, or end their sessions."
 #: src/pages/Devices.tsx
 msgid "devices.page.description"
 msgstr "View the devices signed in to your account, or sign in a new device with a pairing code."
+
+#. js-lingui-explicit-id
+#: src/pages/admin/invitations/AdminInvitations.tsx
+msgid "admin.invitations.redacted.notice"
+msgstr "Viewing administrator invitation links requires identity verification."
 
 #. js-lingui-explicit-id
 #: src/pages/admin/settings/sign-in-page/SurfaceControls.tsx

@@ -38,6 +38,7 @@ function puts() {
 function mount(
   app: OidcApp,
   extra?: (request: Request) => Response | Promise<Response> | undefined,
+  { isAdmin = true }: { isAdmin?: boolean } = {},
 ) {
   fetchBoundary.mockImplementation(async (request) => {
     const canned = extra?.(request);
@@ -54,7 +55,7 @@ function mount(
   render(
     <I18nProvider i18n={i18n}>
       <QueryClientProvider client={queryClient}>
-        <ClientConfigSection app={app} />
+        <ClientConfigSection app={app} isAdmin={isAdmin} />
       </QueryClientProvider>
     </I18nProvider>,
   );
@@ -276,5 +277,90 @@ describe("the sign-in section", () => {
 
     expect(await screen.findAllByRole("alert")).toHaveLength(1);
     expect(notifyError).not.toHaveBeenCalled();
+  });
+});
+
+describe("for a delegated manager", () => {
+  const consentNote = "Only an administrator can change this setting.";
+  const redirectNote =
+    "Only an administrator can change the redirect URIs of an application that does not require consent.";
+
+  it("locks the consent switch with the reason beside it", async () => {
+    mount(oidcAppFixture({ requireConsent: true }), undefined, {
+      isAdmin: false,
+    });
+
+    const consent = await screen.findByRole("switch", {
+      name: "Require consent",
+    });
+    expect(consent).toBeChecked();
+    expect(consent).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText(consentNote, { exact: false })).toBeVisible();
+  });
+
+  it("keeps the redirect URIs editable while the application requires consent", async () => {
+    mount(oidcAppFixture({ requireConsent: true }), undefined, {
+      isAdmin: false,
+    });
+
+    const input = await screen.findByRole("textbox", {
+      name: "Redirect URIs 1",
+    });
+    expect(input).not.toHaveAttribute("readonly");
+    expect(screen.queryByText(redirectNote)).toBeNull();
+    const [addRedirect] = screen.getAllByRole("button", {
+      name: "Add address",
+    });
+    expect(addRedirect).toBeEnabled();
+  });
+
+  it("locks the redirect URIs of an application that does not require consent", async () => {
+    mount(oidcAppFixture({ requireConsent: false }), undefined, {
+      isAdmin: false,
+    });
+
+    const input = await screen.findByRole("textbox", {
+      name: "Redirect URIs 1",
+    });
+    expect(input).toHaveAttribute("readonly");
+    expect(input).toHaveValue(
+      "https://grafana.example.test/login/generic_oauth",
+    );
+    expect(screen.getByText(redirectNote)).toBeVisible();
+    const [addRedirect] = screen.getAllByRole("button", {
+      name: "Add address",
+    });
+    expect(addRedirect).toBeDisabled();
+  });
+
+  it("saves the rest of the section with the locked values as stored", async () => {
+    const user = userEvent.setup();
+    mount(oidcAppFixture({ requireConsent: false }), undefined, {
+      isAdmin: false,
+    });
+
+    await user.click(await scope("groups"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(await puts()[0]?.json()).toMatchObject({
+      redirectUris: ["https://grafana.example.test/login/generic_oauth"],
+      requireConsent: false,
+      allowedScopes: ["openid", "profile", "email", "groups"],
+    });
+  });
+
+  it("leaves both editable for an administrator", async () => {
+    mount(oidcAppFixture({ requireConsent: false }));
+
+    const consent = await screen.findByRole("switch", {
+      name: "Require consent",
+    });
+    expect(consent).not.toHaveAttribute("aria-disabled", "true");
+    expect(
+      screen.getByRole("textbox", { name: "Redirect URIs 1" }),
+    ).not.toHaveAttribute("readonly");
+    expect(screen.queryByText(consentNote, { exact: false })).toBeNull();
+    expect(screen.queryByText(redirectNote)).toBeNull();
   });
 });

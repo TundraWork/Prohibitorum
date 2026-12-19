@@ -124,7 +124,7 @@ export function AdminOidcApplication() {
       }
       facts={issuer === undefined ? undefined : <IssuerFact issuer={issuer} />}
     >
-      <ClientConfigSection app={app} />
+      <ClientConfigSection app={app} isAdmin={isAdmin} />
       <AppAccessSection kind="oidc" appId={app.clientId} isAdmin={isAdmin} />
       <AppManagersSection kind="oidc" appId={app.clientId} isAdmin={isAdmin} />
       <IdentityProjectionSection app={app} />

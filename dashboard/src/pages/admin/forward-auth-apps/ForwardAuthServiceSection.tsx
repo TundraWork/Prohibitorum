@@ -36,8 +36,20 @@ function serviceValues(app: ForwardAuthApp) {
  * carried from the saved view — the body module is where that merge lives, and
  * a section that built it itself is how a field ends up cleared by a save from
  * somewhere else.
+ *
+ * A forward-auth application never shows a consent screen, so the host it
+ * sends codes to is an administrator's decision; the server refuses a change
+ * from a delegated manager. For one, the hostname is locked with the reason
+ * beside it.
  */
-export function ForwardAuthServiceSection({ app }: { app: ForwardAuthApp }) {
+export function ForwardAuthServiceSection({
+  app,
+  isAdmin,
+}: {
+  app: ForwardAuthApp;
+  /** Whether the signed-in account is an administrator. */
+  isAdmin: boolean;
+}) {
   const { t } = useLingui();
   const queryClient = useQueryClient();
   const update = useMutation(
@@ -133,11 +145,22 @@ export function ForwardAuthServiceSection({ app }: { app: ForwardAuthApp }) {
                     </Trans>
                   }
                   description={
-                    <Trans id="admin.forward-auth-apps.field.host.hint">
-                      The host the application is served on, as Traefik matches
-                      it, without scheme or port.
-                    </Trans>
+                    <>
+                      <Trans id="admin.forward-auth-apps.field.host.hint">
+                        The host the application is served on, as Traefik
+                        matches it, without scheme or port.
+                      </Trans>
+                      {!isAdmin && (
+                        <>
+                          {" "}
+                          <Trans id="admin.forward-auth-apps.field.host.locked">
+                            Only an administrator can change the hostname.
+                          </Trans>
+                        </>
+                      )}
+                    </>
                   }
+                  isDisabled={!isAdmin}
                   autoComplete="off"
                   spellCheck={false}
                   isMonospace

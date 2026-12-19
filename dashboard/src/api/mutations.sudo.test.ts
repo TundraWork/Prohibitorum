@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  addAccountEmailMutationOptions,
+  createInvitationMutationOptions,
+  deleteAccountEmailMutationOptions,
   deleteCredentialMutationOptions,
   deleteSamlAppMutationOptions,
+  revealInvitationLinksMutationOptions,
   revokeTokenMutationOptions,
+  setAccountEmailPrimaryMutationOptions,
   type UpdateAccountInput,
   updateAccountMutationOptions,
+  updateIdentityProviderMutationOptions,
+  verifyAccountEmailMutationOptions,
 } from "@/api/mutations";
 import {
   configureSudo,
@@ -81,6 +88,78 @@ describe("writes that ask for sudo", () => {
         ),
       reason: sudoReason.deleteApplication,
     },
+    {
+      name: "saving an identity provider",
+      run: () =>
+        updateIdentityProviderMutationOptions(queryClient).mutationFn?.(
+          { slug: "corp", body: {} as never },
+          undefined as never,
+        ),
+      reason: sudoReason.updateIdentityProvider,
+    },
+    {
+      name: "confirming an account's address as verified",
+      run: () =>
+        verifyAccountEmailMutationOptions(queryClient).mutationFn?.(
+          { id: 7, emailId: 2 },
+          undefined as never,
+        ),
+      reason: sudoReason.confirmAccountEmail,
+    },
+    {
+      name: "making an account's address primary",
+      run: () =>
+        setAccountEmailPrimaryMutationOptions(queryClient).mutationFn?.(
+          { id: 7, emailId: 2 },
+          undefined as never,
+        ),
+      reason: sudoReason.setAccountEmailPrimary,
+    },
+    {
+      name: "adding a verified address to an account",
+      run: () =>
+        addAccountEmailMutationOptions(queryClient).mutationFn?.(
+          { id: 7, address: "a@example.test", verified: true },
+          undefined as never,
+        ),
+      reason: sudoReason.addVerifiedAccountEmail,
+    },
+    {
+      name: "adding a primary address to an account",
+      run: () =>
+        addAccountEmailMutationOptions(queryClient).mutationFn?.(
+          { id: 7, address: "a@example.test", primary: true },
+          undefined as never,
+        ),
+      reason: sudoReason.addVerifiedAccountEmail,
+    },
+    {
+      name: "removing a verified address from an account",
+      run: () =>
+        deleteAccountEmailMutationOptions(queryClient).mutationFn?.(
+          { id: 7, emailId: 2, verified: true },
+          undefined as never,
+        ),
+      reason: sudoReason.removeVerifiedAccountEmail,
+    },
+    {
+      name: "inviting an administrator",
+      run: () =>
+        createInvitationMutationOptions(queryClient).mutationFn?.(
+          { role: "admin", groupIds: [] },
+          undefined as never,
+        ),
+      reason: sudoReason.inviteAdmin,
+    },
+    {
+      name: "showing administrator invitation links",
+      run: () =>
+        revealInvitationLinksMutationOptions(queryClient).mutationFn?.(
+          undefined,
+          undefined as never,
+        ),
+      reason: sudoReason.viewAdminInvitationLinks,
+    },
   ])(
     "prompts before $name while the window is closed",
     async ({ run, reason }) => {
@@ -123,5 +202,51 @@ describe("saving an account", () => {
     await vi.waitFor(() => expect(prompts).toHaveLength(1));
     expect(prompts[0]?.reason).toBe(sudoReason.changeAccountRole);
     expect(sent()).toEqual([]);
+  });
+});
+
+describe("writes that leave sudo alone", () => {
+  it("adds an unverified address to an account without prompting", async () => {
+    fetchBoundary.mockResolvedValue(
+      Response.json({ id: 3, address: "a@example.test", verified: false }),
+    );
+
+    await addAccountEmailMutationOptions(queryClient).mutationFn?.(
+      { id: 7, address: "a@example.test" },
+      undefined as never,
+    );
+
+    expect(prompts).toEqual([]);
+    expect(sent()).toEqual(["POST /api/prohibitorum/accounts/7/emails"]);
+  });
+
+  it("removes an unverified address from an account without prompting", async () => {
+    fetchBoundary.mockResolvedValue(new Response(null, { status: 204 }));
+
+    await deleteAccountEmailMutationOptions(queryClient).mutationFn?.(
+      { id: 7, emailId: 2, verified: false },
+      undefined as never,
+    );
+
+    expect(prompts).toEqual([]);
+    expect(sent()).toEqual(["DELETE /api/prohibitorum/accounts/7/emails/2"]);
+  });
+
+  it("creates an ordinary invitation without prompting", async () => {
+    fetchBoundary.mockResolvedValue(
+      Response.json({
+        token: "tok",
+        url: "https://test/enroll/tok",
+        expiresAt: "2026-01-01T00:00:00Z",
+      }),
+    );
+
+    await createInvitationMutationOptions(queryClient).mutationFn?.(
+      { role: "user", groupIds: [] },
+      undefined as never,
+    );
+
+    expect(prompts).toEqual([]);
+    expect(sent()).toEqual(["POST /api/prohibitorum/invitations"]);
   });
 });

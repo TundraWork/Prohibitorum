@@ -1838,10 +1838,17 @@ function invitationAt(index: number, config: MockConfig): Invitation {
         slug: group.slug,
         displayName: group.displayName,
       })) ?? [];
+  const role = index % 4 === 0 ? "admin" : "user";
   return {
-    token: `mock-invitation-${index + 1}`,
-    url: `http://localhost:8080/enroll/mock-invitation-${index + 1}`,
-    role: index % 4 === 0 ? "admin" : "user",
+    // The server sends an administrator invitation's link only inside the
+    // sudo window, so with the window closed those rows arrive without it.
+    ...(role === "admin" && !config.sudo.fresh
+      ? {}
+      : {
+          token: `mock-invitation-${index + 1}`,
+          url: `http://localhost:8080/enroll/mock-invitation-${index + 1}`,
+        }),
+    role,
     createdAt: iso(-day * (index + 2)),
     expiresAt: iso(day * (7 - index)),
     username: index % 2 === 0 ? `mock-invitee-${index + 1}` : "",

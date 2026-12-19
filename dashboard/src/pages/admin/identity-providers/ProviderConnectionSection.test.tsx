@@ -3,8 +3,9 @@ import { QueryClientProvider, useSuspenseQuery } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Suspense } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { identityProviderQueryOptions } from "@/api/queries";
+import { resetSudo } from "@/api/sudo";
 import { createQueryClient } from "@/app/query-client";
 import { i18n } from "@/i18n";
 import { ProviderConnectionSection } from "@/pages/admin/identity-providers/ProviderConnectionSection";
@@ -14,6 +15,7 @@ import {
   providerFixture,
   publicOidcConfig,
 } from "@/test/identity-provider";
+import { mountSudo } from "@/test/sudo";
 
 type QueryClient = ReturnType<typeof createQueryClient>;
 
@@ -28,6 +30,10 @@ const notifyError = vi.fn<(error: unknown) => void>();
 beforeEach(() => {
   i18n.activate("en");
   notifyError.mockReset();
+});
+
+afterEach(() => {
+  resetSudo();
 });
 
 /** An OIDC provider saved as a public client, enabled and ready. */
@@ -68,6 +74,9 @@ function manualProvider(
 
 function mount(provider: Provider) {
   queryClient = createQueryClient(notifyError);
+  // Every save of a provider asks for sudo; the window is open here, so the
+  // write goes straight through.
+  mountSudo(queryClient, { fresh: true });
   // The detail page holds this query open with useSuspenseQuery; an observer
   // here does the same, so the form's invalidation refetches the provider
   // the way the real page would.

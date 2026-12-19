@@ -1109,9 +1109,11 @@ export function cancelDeviceMutationOptions(
 
 /**
  * Management mutations. Sudo guards only the writes that remove something for
- * good or hand out a credential — deleting an account, a new registration
- * link, a change of role, and on the application pages deleting an
- * application or provider, a new client secret and the signing keys. Each of
+ * good, hand out a credential or decide who an account is — deleting an
+ * account, a new registration link, a change of role, an administrator
+ * invitation, vouching for an email address, and on the application pages
+ * deleting an application or provider, any change to a provider, a new client
+ * secret and the signing keys. Each of
  * those wraps *its own* call in `runWithSudo` rather than pushing the ceremony
  * up to the caller, so a page calls `mutate` and gets the step-up prompt as
  * part of the mutation itself; every other write calls the client directly.
@@ -1463,10 +1465,65 @@ export function createInvitationMutationOptions(queryClient: QueryClient) {
     retry: false,
     mutationFn: async (
       body: CreateInvitationRequest,
-    ): Promise<components["schemas"]["InvitationResponse"]> =>
-      requireJsonData(client.POST("/api/prohibitorum/invitations", { body })),
+    ): Promise<components["schemas"]["InvitationResponse"]> => {
+      const create = () =>
+        requireJsonData(client.POST("/api/prohibitorum/invitations", { body }));
+      // An administrator invitation grants the role as surely as a change of
+      // role does, so it asks for sudo too; an ordinary one does not.
+      return body.role === "admin"
+        ? runWithSudo(create, sudoReason.inviteAdmin)
+        : create();
+    },
     onSuccess: () =>
       queryClient.invalidateQueries({ queryKey: ["admin", "invitations"] }),
+  });
+}
+
+/** Whether a row of the invitation list arrived without its link. */
+export function isRedactedInvitation(
+  invitation: components["schemas"]["InvitationView"],
+): boolean {
+  return invitation.token === undefined || invitation.token === "";
+}
+
+/**
+ * Reads the invitation list again inside a sudo window. The server leaves the
+ * token and link off an administrator invitation for a caller outside one, so
+ * this is how those links are shown.
+ *
+ * The list still arriving without them means the window the console thought
+ * was open had already closed; that is answered as the server would answer a
+ * write, so `runWithSudo` opens the prompt and reads once more after it.
+ */
+export function revealInvitationLinksMutationOptions(queryClient: QueryClient) {
+  return mutationOptions({
+    retry: false,
+    mutationFn: async () => {
+      await runWithSudo(async () => {
+        await queryClient.refetchQueries(
+          { queryKey: ["admin", "invitations"] },
+          { throwOnError: true },
+        );
+        const redacted = queryClient
+          .getQueriesData<{
+            pages?: {
+              items?: components["schemas"]["InvitationView"][] | null;
+            }[];
+          }>({ queryKey: ["admin", "invitations"] })
+          .some(([, data]) =>
+            (data?.pages ?? []).some((page) =>
+              (page.items ?? []).some(isRedactedInvitation),
+            ),
+          );
+        if (redacted) {
+          throw new ApiError({
+            kind: "local",
+            status: 401,
+            code: "sudo_required",
+          });
+        }
+      }, sudoReason.viewAdminInvitationLinks);
+    },
   });
 }
 
@@ -1752,11 +1809,17 @@ export function updateIdentityProviderMutationOptions(
       slug: string;
       body: ProviderWriteBody;
     }) =>
-      requireJsonData(
-        client.PUT("/api/prohibitorum/identity-providers/{slug}", {
-          params: { path: { slug } },
-          body,
-        }),
+      // Every change to a provider decides whose word the instance takes for
+      // who an account is, so each save asks for sudo.
+      runWithSudo(
+        () =>
+          requireJsonData(
+            client.PUT("/api/prohibitorum/identity-providers/{slug}", {
+              params: { path: { slug } },
+              body,
+            }),
+          ),
+        sudoReason.updateIdentityProvider,
       ),
     onSuccess: () => invalidateIdentityProviders(queryClient),
   });
@@ -2684,7 +2747,9 @@ export function deleteMyEmailMutationOptions(queryClient: QueryClient) {
 /**
  * An administrator's copy of the same writes. Assertion and primary choice
  * happen in one dialog, so the add returns the row it created and the rest
- * refresh the list; none is sudo-guarded on the server.
+ * refresh the list. Whatever vouches for an address asks for sudo — confirming
+ * it, making it primary, adding it as verified, removing a verified one —
+ * while adding or removing an unverified address does not.
  */
 export function addAccountEmailMutationOptions(queryClient: QueryClient) {
   return mutationOptions({
@@ -2699,17 +2764,23 @@ export function addAccountEmailMutationOptions(queryClient: QueryClient) {
       address: string;
       verified?: boolean;
       primary?: boolean;
-    }) =>
-      requireJsonData(
-        client.POST("/api/prohibitorum/accounts/{id}/emails", {
-          params: { path: { id } },
-          body: {
-            address,
-            ...(verified ? { verified: true } : {}),
-            ...(primary ? { primary: true } : {}),
-          },
-        }),
-      ),
+    }) => {
+      const add = () =>
+        requireJsonData(
+          client.POST("/api/prohibitorum/accounts/{id}/emails", {
+            params: { path: { id } },
+            body: {
+              address,
+              ...(verified ? { verified: true } : {}),
+              ...(primary ? { primary: true } : {}),
+            },
+          }),
+        );
+      // A primary address is a verified one, so either asks for sudo.
+      return verified || primary
+        ? runWithSudo(add, sudoReason.addVerifiedAccountEmail)
+        : add();
+    },
     onSuccess: (_view, { id }) => invalidateAccount(queryClient, id),
   });
 }
@@ -2718,10 +2789,15 @@ export function verifyAccountEmailMutationOptions(queryClient: QueryClient) {
   return mutationOptions({
     retry: false,
     mutationFn: async ({ id, emailId }: { id: number; emailId: number }) =>
-      requireJsonData(
-        client.POST("/api/prohibitorum/accounts/{id}/emails/{emailId}/verify", {
-          params: { path: { id, emailId } },
-        }),
+      runWithSudo(
+        () =>
+          requireJsonData(
+            client.POST(
+              "/api/prohibitorum/accounts/{id}/emails/{emailId}/verify",
+              { params: { path: { id, emailId } } },
+            ),
+          ),
+        sudoReason.confirmAccountEmail,
       ),
     onSuccess: (_view, { id }) => invalidateAccount(queryClient, id),
   });
@@ -2733,11 +2809,15 @@ export function setAccountEmailPrimaryMutationOptions(
   return mutationOptions({
     retry: false,
     mutationFn: async ({ id, emailId }: { id: number; emailId: number }) =>
-      requireJsonData(
-        client.POST(
-          "/api/prohibitorum/accounts/{id}/emails/{emailId}/primary",
-          { params: { path: { id, emailId } } },
-        ),
+      runWithSudo(
+        () =>
+          requireJsonData(
+            client.POST(
+              "/api/prohibitorum/accounts/{id}/emails/{emailId}/primary",
+              { params: { path: { id, emailId } } },
+            ),
+          ),
+        sudoReason.setAccountEmailPrimary,
       ),
     onSuccess: (_view, { id }) => invalidateAccount(queryClient, id),
   });
@@ -2746,10 +2826,23 @@ export function setAccountEmailPrimaryMutationOptions(
 export function deleteAccountEmailMutationOptions(queryClient: QueryClient) {
   return mutationOptions({
     retry: false,
-    mutationFn: async ({ id, emailId }: { id: number; emailId: number }) => {
-      await client.DELETE("/api/prohibitorum/accounts/{id}/emails/{emailId}", {
-        params: { path: { id, emailId } },
-      });
+    mutationFn: async ({
+      id,
+      emailId,
+      verified,
+    }: {
+      id: number;
+      emailId: number;
+      /** Removing a verified address asks for sudo; an unverified one does not. */
+      verified: boolean;
+    }) => {
+      const remove = () =>
+        client.DELETE("/api/prohibitorum/accounts/{id}/emails/{emailId}", {
+          params: { path: { id, emailId } },
+        });
+      await (verified
+        ? runWithSudo(remove, sudoReason.removeVerifiedAccountEmail)
+        : remove());
     },
     // The section stays mounted after a removal; see
     // deleteMyEmailMutationOptions.

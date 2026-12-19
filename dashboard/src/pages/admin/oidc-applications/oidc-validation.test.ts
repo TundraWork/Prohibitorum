@@ -167,6 +167,21 @@ describe("claim aliases", () => {
     expect(aliasListProblem([alias("sub")])?.message.id).toBe(
       "admin.oidc-apps.alias.name.reserved",
     );
+    // The claims that say who the user is or what they may do are reserved
+    // as well, so an alias cannot replace them.
+    for (const name of [
+      "email",
+      "email_verified",
+      "preferred_username",
+      "username",
+      "role",
+      "groups",
+      "attributes",
+    ]) {
+      expect(aliasListProblem([alias(name)])?.message.id).toBe(
+        "admin.oidc-apps.alias.name.reserved",
+      );
+    }
     expect(aliasListProblem([alias("a".repeat(65))])?.message.id).toBe(
       "admin.oidc-apps.alias.name.invalid",
     );

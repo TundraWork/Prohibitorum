@@ -6339,6 +6339,21 @@ msgid "app.access.restrict.body"
 msgstr "只有所选用户组中的账号可以使用此应用。选择用户组前，任何人都无法使用。"
 
 #. js-lingui-explicit-id
+#: src/pages/admin/forward-auth-apps/ForwardAuthServiceSection.tsx
+msgid "admin.forward-auth-apps.field.host.locked"
+msgstr "主机名仅管理员可以更改。"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/oidc-applications/ClientConfigSection.tsx
+msgid "admin.oidc-apps.field.redirects.locked"
+msgstr "不要求用户同意的应用，其重定向 URI 仅管理员可以更改。"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/oidc-applications/ClientConfigSection.tsx
+msgid "admin.oidc-apps.field.consent.locked"
+msgstr "此设置仅管理员可以更改。"
+
+#. js-lingui-explicit-id
 #: src/pages/admin/identity-providers/provider-options.ts
 msgid "admin.federation.mode.invite.hint"
 msgstr "仅已绑定的账号可以登录，新账号需通过邀请创建。"
@@ -11541,6 +11556,21 @@ msgid "enroll.password_totp.finish"
 msgstr "验证并完成"
 
 #. js-lingui-explicit-id
+#: src/pages/admin/invitations/AdminInvitations.tsx
+msgid "admin.invitations.reveal.action"
+msgstr "验证身份"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/invitations/AdminInvitations.tsx
+msgid "admin.invitations.reveal.named"
+msgstr "验证身份以查看发给 {name} 的注册链接"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/invitations/AdminInvitations.tsx
+msgid "admin.invitations.reveal.unnamed"
+msgstr "验证身份以查看未指定用户名的注册链接"
+
+#. js-lingui-explicit-id
 #: src/pages/profile/EmailsPanel.tsx
 msgid "profile.emails.verify_later"
 msgstr "稍后再验证"
@@ -11597,8 +11627,18 @@ msgstr "向此账号添加通行密钥需要验证你的身份。"
 
 #. js-lingui-explicit-id
 #: src/api/sudo-reasons.ts
+msgid "sudo.reason.add-verified-account-email"
+msgstr "为此账号添加已验证的地址需要验证你的身份。"
+
+#. js-lingui-explicit-id
+#: src/api/sudo-reasons.ts
 msgid "sudo.reason.approve-device"
 msgstr "批准此设备需要验证你的身份。"
+
+#. js-lingui-explicit-id
+#: src/api/sudo-reasons.ts
+msgid "sudo.reason.set-account-email-primary"
+msgstr "更改此账号的主邮箱需要验证你的身份。"
 
 #. js-lingui-explicit-id
 #: src/api/sudo-reasons.ts
@@ -11607,8 +11647,18 @@ msgstr "更改此账号的角色需要验证你的身份。"
 
 #. js-lingui-explicit-id
 #: src/api/sudo-reasons.ts
+msgid "sudo.reason.update-identity-provider"
+msgstr "更改此提供商的设置需要验证你的身份。"
+
+#. js-lingui-explicit-id
+#: src/api/sudo-reasons.ts
 msgid "sudo.reason.change-password"
 msgstr "修改密码需要验证你的身份。"
+
+#. js-lingui-explicit-id
+#: src/api/sudo-reasons.ts
+msgid "sudo.reason.confirm-account-email"
+msgstr "将此地址确认为已验证需要验证你的身份。"
 
 #. js-lingui-explicit-id
 #: src/api/sudo-reasons.ts
@@ -11637,6 +11687,11 @@ msgstr "生成签名密钥需要验证你的身份。"
 
 #. js-lingui-explicit-id
 #: src/api/sudo-reasons.ts
+msgid "sudo.reason.invite-admin"
+msgstr "邀请管理员需要验证你的身份。"
+
+#. js-lingui-explicit-id
+#: src/api/sudo-reasons.ts
 msgid "sudo.reason.reissue-enrollment"
 msgstr "签发新的注册链接需要验证你的身份。"
 
@@ -11649,6 +11704,11 @@ msgstr "绑定此身份需要验证你的身份。"
 #: src/api/sudo-reasons.ts
 msgid "sudo.reason.delete-passkey"
 msgstr "移除此通行密钥需要验证你的身份。"
+
+#. js-lingui-explicit-id
+#: src/api/sudo-reasons.ts
+msgid "sudo.reason.remove-verified-account-email"
+msgstr "删除此已验证的地址需要验证你的身份。"
 
 #. js-lingui-explicit-id
 #: src/api/sudo-reasons.ts
@@ -11701,6 +11761,11 @@ msgid "sudo.reason.clear-sign-in-locks"
 msgstr "解除此账号的登录锁定需要验证你的身份。"
 
 #. js-lingui-explicit-id
+#: src/api/sudo-reasons.ts
+msgid "sudo.reason.view-admin-invitation-links"
+msgstr "查看管理员邀请链接需要验证你的身份。"
+
+#. js-lingui-explicit-id
 #: src/pages/public/FederationFlow.tsx
 msgid "federation_flow.proof.form"
 msgstr "验证你的资料"
@@ -11744,6 +11809,11 @@ msgstr "查看该账号已登录的设备，或结束其会话。"
 #: src/pages/Devices.tsx
 msgid "devices.page.description"
 msgstr "查看已登录你账号的设备，或通过配对码登录新设备。"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/invitations/AdminInvitations.tsx
+msgid "admin.invitations.redacted.notice"
+msgstr "查看管理员邀请链接需要先验证身份。"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/settings/sign-in-page/SurfaceControls.tsx
