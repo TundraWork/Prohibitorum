@@ -612,7 +612,7 @@ Federate sign-in to an upstream OIDC provider (Google Workspace, Okta, Keycloak,
 
 ### One-time setup (admin)
 
-Register an upstream IdP with `prohibitorum upstream-idp` or the admin API. For raw SQL, the client secret must be sealed with the helper in `pkg/federation/oidc/secret.go` — do not paste plaintext into the DB.
+Register an upstream IdP with `prohibitorum upstream-idp` or the admin API. `upstream-idp create` and `rotate-secret` read the client secret from `--client-secret-file <path>`, or from standard input with `--client-secret-file -` (a terminal gets a prompt that does not echo), so the secret never appears in the process list or shell history. For raw SQL, the client secret must be sealed with the helper in `pkg/federation/oidc/secret.go` — do not paste plaintext into the DB.
 
 > **At the upstream**, register both Prohibitorum redirect_uris in the upstream's OAuth client:
 > - `…/api/prohibitorum/auth/federation/{slug}/callback`    (sign-in)

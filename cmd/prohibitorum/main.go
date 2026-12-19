@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 type Options struct{}
@@ -1006,6 +1008,47 @@ func mergeUpstreamCLIConfig(protocol string, stored json.RawMessage, changed fun
 	return raw, nil
 }
 
+// clientSecretFileUsage is the help text of --client-secret-file. The secret
+// is never a command-line value: argv shows in the process list, shell
+// history and container exec audit logs before it is sealed (PHB-263).
+const clientSecretFileUsage = "File holding the upstream client secret or Steam Web API key (required; sealed at rest). - reads standard input, prompting without echo on a terminal."
+
+// maxClientSecretBytes bounds what readClientSecret reads.
+const maxClientSecretBytes = 64 << 10
+
+// readClientSecret reads the secret --client-secret-file names: a file, or
+// stdin for "-", where a terminal gets a prompt that does not echo. One
+// trailing line ending is dropped, as a file or a heredoc ends with one.
+func readClientSecret(path string, stdin *os.File) ([]byte, error) {
+	var raw []byte
+	var err error
+	switch {
+	case path == "-" && term.IsTerminal(int(stdin.Fd())):
+		fmt.Fprint(os.Stderr, "Client secret: ")
+		raw, err = term.ReadPassword(int(stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+	case path == "-":
+		raw, err = io.ReadAll(io.LimitReader(stdin, maxClientSecretBytes+1))
+	default:
+		var f *os.File
+		if f, err = os.Open(path); err == nil {
+			raw, err = io.ReadAll(io.LimitReader(f, maxClientSecretBytes+1))
+			f.Close()
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxClientSecretBytes {
+		return nil, fmt.Errorf("the client secret is longer than %d bytes", maxClientSecretBytes)
+	}
+	raw = bytes.TrimSuffix(bytes.TrimSuffix(raw, []byte("\n")), []byte("\r"))
+	if len(raw) == 0 {
+		return nil, errors.New("the client secret is empty")
+	}
+	return raw, nil
+}
+
 func addUpstreamIDPCommands(root *cobra.Command) {
 	upstreamCmd := &cobra.Command{
 		Use:   "upstream-idp",
@@ -1019,7 +1062,7 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 		uProtocol        string
 		uIssuerURL       string
 		uClientID        string
-		uClientSecret    string
+		uSecretFile      string
 		uScopes          []string
 		uMode            string
 		uAllowedDomain   []string
@@ -1037,8 +1080,8 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 		Short: "Register a new upstream identity provider (secret is AES-GCM sealed at rest)",
 		Run: func(cmd *cobra.Command, _ []string) {
 			ctx := context.Background()
-			if uSlug == "" || uDisplayName == "" || uClientSecret == "" || uMode == "" {
-				log.Fatalf("--slug, --display-name, --client-secret, --mode are all required")
+			if uSlug == "" || uDisplayName == "" || uSecretFile == "" || uMode == "" {
+				log.Fatalf("--slug, --display-name, --client-secret-file, --mode are all required")
 			}
 			if uSlug == federation.ReservedSlug {
 				log.Fatalf("--slug %q is reserved for built-in routes; choose another slug", uSlug)
@@ -1057,7 +1100,11 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 			if err != nil {
 				log.Fatalf("upstream-idp create: config: %v", err)
 			}
-			if err := definition.ValidateSecret(configRaw, []byte(uClientSecret)); err != nil {
+			clientSecret, err := readClientSecret(uSecretFile, os.Stdin)
+			if err != nil {
+				log.Fatalf("upstream-idp create: secret: %v", err)
+			}
+			if err := definition.ValidateSecret(configRaw, clientSecret); err != nil {
 				log.Fatalf("upstream-idp create: secret: %v", err)
 			}
 			keyVer, dek := mustCurrentDEK()
@@ -1075,7 +1122,7 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 			if err != nil {
 				log.Fatalf("upstream-idp create: insert: %v", err)
 			}
-			sealed, err := federation.SealProviderSecret(dek, []byte(uClientSecret), row.ID, keyVer)
+			sealed, err := federation.SealProviderSecret(dek, clientSecret, row.ID, keyVer)
 			if err != nil {
 				_ = q.DeleteUpstreamIDP(ctx, row.ID)
 				log.Fatalf("upstream-idp create: seal: %v", err)
@@ -1095,7 +1142,7 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 	createUpstreamCmd.Flags().StringVar(&uProtocol, "protocol", federationoidc.Protocol, "Provider protocol: oidc or steam.")
 	createUpstreamCmd.Flags().StringVar(&uIssuerURL, "issuer-url", "", "OIDC issuer URL (required).")
 	createUpstreamCmd.Flags().StringVar(&uClientID, "client-id", "", "OAuth client_id at the upstream (required).")
-	createUpstreamCmd.Flags().StringVar(&uClientSecret, "client-secret", "", "OAuth client secret at the upstream (required; sealed at rest).")
+	createUpstreamCmd.Flags().StringVar(&uSecretFile, "client-secret-file", "", clientSecretFileUsage)
 	createUpstreamCmd.Flags().StringArrayVar(&uScopes, "scope", nil, "Requested scope (repeatable; defaults to openid,email,profile).")
 	createUpstreamCmd.Flags().StringVar(&uMode, "mode", "", "Provisioning mode: auto_provision, invite_only or link_only (required).")
 	createUpstreamCmd.Flags().BoolVar(&uAllowSignIn, "allow-sign-in", true, "Whether this provider can back a login button (default: on; off for vrchat).")
@@ -1197,16 +1244,20 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 
 	// rotate-secret (re-seal a new secret under the current DEK)
 	var (
-		rSlug   string
-		rSecret string
+		rSlug       string
+		rSecretFile string
 	)
 	rotateUpstreamCmd := &cobra.Command{
 		Use:   "rotate-secret",
 		Short: "Replace an upstream IdP's sealed client secret",
 		Run: func(_ *cobra.Command, _ []string) {
 			ctx := context.Background()
-			if rSlug == "" || rSecret == "" {
-				log.Fatalf("--slug and --client-secret are required")
+			if rSlug == "" || rSecretFile == "" {
+				log.Fatalf("--slug and --client-secret-file are required")
+			}
+			rSecret, err := readClientSecret(rSecretFile, os.Stdin)
+			if err != nil {
+				log.Fatalf("upstream-idp rotate-secret: secret: %v", err)
 			}
 			keyVer, dek := mustCurrentDEK()
 			q, conn := mustOpenDB(ctx)
@@ -1223,10 +1274,10 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 			if err != nil {
 				log.Fatalf("upstream-idp rotate-secret: protocol: %v", err)
 			}
-			if err := definition.ValidateSecret(row.ProviderConfig, []byte(rSecret)); err != nil {
+			if err := definition.ValidateSecret(row.ProviderConfig, rSecret); err != nil {
 				log.Fatalf("upstream-idp rotate-secret: secret: %v", err)
 			}
-			sealed, err := federation.SealProviderSecret(dek, []byte(rSecret), row.ID, keyVer)
+			sealed, err := federation.SealProviderSecret(dek, rSecret, row.ID, keyVer)
 			if err != nil {
 				log.Fatalf("upstream-idp rotate-secret: seal: %v", err)
 			}
@@ -1240,7 +1291,7 @@ func addUpstreamIDPCommands(root *cobra.Command) {
 		},
 	}
 	rotateUpstreamCmd.Flags().StringVar(&rSlug, "slug", "", "Slug of the IdP (required).")
-	rotateUpstreamCmd.Flags().StringVar(&rSecret, "client-secret", "", "New upstream client secret (required; sealed at rest).")
+	rotateUpstreamCmd.Flags().StringVar(&rSecretFile, "client-secret-file", "", clientSecretFileUsage)
 	upstreamCmd.AddCommand(rotateUpstreamCmd)
 
 	// delete (destructive; requires --yes)

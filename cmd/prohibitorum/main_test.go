@@ -2,7 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -197,6 +200,72 @@ func TestUpstreamCreateRequiresVerifiedEmailByDefault(t *testing.T) {
 		flag := findSubcommand(t, root, "upstream-idp", verb).Flags().Lookup("require-verified-email")
 		if flag == nil || flag.DefValue != "true" {
 			t.Fatalf("upstream-idp %s --require-verified-email default = %v", verb, flag)
+		}
+	}
+}
+
+// TestUpstreamSecretNeverOnArgv covers PHB-263: create and rotate-secret take
+// the secret from a file or standard input only.
+func TestUpstreamSecretNeverOnArgv(t *testing.T) {
+	t.Parallel()
+
+	root := &cobra.Command{Use: "prohibitorum"}
+	addUpstreamIDPCommands(root)
+	for _, verb := range []string{"create", "rotate-secret"} {
+		cmd := findSubcommand(t, root, "upstream-idp", verb)
+		if cmd.Flags().Lookup("client-secret") != nil {
+			t.Errorf("upstream-idp %s still takes --client-secret on argv", verb)
+		}
+		if cmd.Flags().Lookup("client-secret-file") == nil {
+			t.Errorf("upstream-idp %s is missing --client-secret-file", verb)
+		}
+	}
+}
+
+func TestReadClientSecret(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	pipe := func(content string) *os.File {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _, _ = w.WriteString(content); w.Close() }()
+		t.Cleanup(func() { r.Close() })
+		return r
+	}
+
+	for _, test := range []struct {
+		name  string
+		path  string
+		stdin string
+		want  string
+	}{
+		{"file with newline", write("a", "s3cret\n"), "", "s3cret"},
+		{"file with CRLF", write("b", "s3cret\r\n"), "", "s3cret"},
+		{"file keeps inner spaces", write("c", " s3 cret "), "", " s3 cret "},
+		{"stdin", "-", "from-stdin\n", "from-stdin"},
+	} {
+		got, err := readClientSecret(test.path, pipe(test.stdin))
+		if err != nil || string(got) != test.want {
+			t.Errorf("%s: got %q err %v, want %q", test.name, got, err, test.want)
+		}
+	}
+	for name, path := range map[string]string{
+		"empty file": write("d", "\n"),
+		"missing":    filepath.Join(dir, "missing"),
+		"too long":   write("e", strings.Repeat("x", maxClientSecretBytes+1)),
+	} {
+		if _, err := readClientSecret(path, pipe("")); err == nil {
+			t.Errorf("%s: accepted", name)
 		}
 	}
 }
