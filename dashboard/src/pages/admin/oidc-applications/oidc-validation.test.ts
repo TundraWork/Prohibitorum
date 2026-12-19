@@ -127,9 +127,15 @@ describe("address list", () => {
         "admin.oidc-apps.uri.fragment",
       );
     }
-    expect(uriListProblem(["https://*.example.com/cb"])?.message.id).toBe(
-      "admin.oidc-apps.uri.wildcard",
-    );
+    // Chromium hands the * back as %2A.
+    for (const row of [
+      "https://*.example.com/cb",
+      "https://%2A.example.com/cb",
+    ]) {
+      expect(uriListProblem([row])?.message.id).toBe(
+        "admin.oidc-apps.uri.wildcard",
+      );
+    }
     expect(uriListProblem(["https://a.example/cb?x=*"])).toBeUndefined();
   });
 

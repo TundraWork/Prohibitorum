@@ -210,7 +210,9 @@ function redirectAddressProblem(value: string): MessageDescriptor | undefined {
   const problem = absoluteHttpUrlProblem(value);
   if (problem !== undefined) return problem;
   if (value.includes("#")) return addressFragment;
-  if (new URL(value).host.includes("*")) return addressWildcard;
+  // Chromium writes a host's * as %2A; Node keeps it.
+  if (decodeURIComponent(new URL(value).host).includes("*"))
+    return addressWildcard;
   return undefined;
 }
 
