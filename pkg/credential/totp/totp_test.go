@@ -15,9 +15,9 @@ import (
 
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/authn"
+	"prohibitorum/pkg/authn/authntest"
 	"prohibitorum/pkg/configx"
 	"prohibitorum/pkg/credential/password"
-	"prohibitorum/pkg/authn/authntest"
 	"prohibitorum/pkg/db"
 )
 

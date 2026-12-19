@@ -17,7 +17,7 @@
 //   - Counts live per (account, factor, bucket). A browser that has signed in
 //     to the account (trusted_browser, keyed by the browser cookie's digest
 //     in the request context) has its own bucket; every other browser shares
-//     the '' bucket. Failures from elsewhere therefore cannot lock the owner
+//     the shared (empty-named) bucket. Failures from elsewhere therefore cannot lock the owner
 //     out of a browser they already use, while the shared bucket keeps its
 //     strict limit on everyone else (PHB-245).
 //   - A bucket whose last attempt is older than the quiet period starts over.

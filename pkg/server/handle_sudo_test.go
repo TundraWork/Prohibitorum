@@ -35,11 +35,11 @@ import (
 
 	"prohibitorum/pkg/audit"
 	"prohibitorum/pkg/authn"
+	"prohibitorum/pkg/authn/authntest"
 	"prohibitorum/pkg/clientip"
 	"prohibitorum/pkg/configx"
 	"prohibitorum/pkg/credential/password"
 	"prohibitorum/pkg/credential/totp"
-	"prohibitorum/pkg/authn/authntest"
 	"prohibitorum/pkg/db"
 	"prohibitorum/pkg/kv"
 	sessstore "prohibitorum/pkg/session"

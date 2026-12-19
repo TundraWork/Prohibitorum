@@ -107,11 +107,11 @@ func TestConcurrentVerifyKeepsTOTPLockoutPostgres(t *testing.T) {
 	guesses = append(guesses[:N/2], append([]string{correct}, guesses[N/2:]...)...)
 
 	var (
-		wg                         sync.WaitGroup
-		mu                         sync.Mutex
-		evaluatedWrong, locked     int
-		correctAccepted, other     int
-		start                      = make(chan struct{})
+		wg                     sync.WaitGroup
+		mu                     sync.Mutex
+		evaluatedWrong, locked int
+		correctAccepted, other int
+		start                  = make(chan struct{})
 	)
 	for _, g := range guesses {
 		wg.Add(1)
