@@ -1287,3 +1287,61 @@ func TestAuthnReqPostWrongKeySignature(t *testing.T) {
 		t.Fatalf("err = %v, want a signature-mismatch error, not errNoSignature", err)
 	}
 }
+
+// withRootAttrs re-encodes a POST-binding request with attrs appended to the
+// root element's start tag, after the attributes it already has.
+func withRootAttrs(t *testing.T, req *http.Request, attrs string) *http.Request {
+	t.Helper()
+	if err := req.ParseForm(); err != nil {
+		t.Fatalf("parse form: %v", err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(req.PostForm.Get("SAMLRequest"))
+	if err != nil {
+		t.Fatalf("decode SAMLRequest: %v", err)
+	}
+	end := bytes.IndexByte(raw, '>')
+	if end < 0 || raw[end-1] == '/' {
+		t.Fatalf("unexpected root start tag in %s", raw)
+	}
+	edited := append(append(append([]byte{}, raw[:end]...), " "+attrs...), raw[end:]...)
+	form := url.Values{}
+	for k, v := range req.PostForm {
+		form[k] = v
+	}
+	form.Set("SAMLRequest", base64.StdEncoding.EncodeToString(edited))
+	out := httptest.NewRequest(http.MethodPost, req.URL.String(), strings.NewReader(form.Encode()))
+	out.Header = req.Header.Clone()
+	return out
+}
+
+// Namespace declarations named like protocol attributes are invisible to the
+// exclusive-C14N signature; they must not rewrite the parsed fields either
+// (PHB-268). The signature still verifies, and the fields keep the signed
+// values.
+func TestAuthnReqPostNamespaceDeclsDoNotRewriteFields(t *testing.T) {
+	priv, certPEM := testSPKey(t)
+	q := newAuthnQueries(defaultSP(true), acsList(), signingKeyRows(certPEM))
+	idp := newAuthnTestIdP(q)
+
+	req := buildAuthnPost(t, authnReqOpts{
+		id:          "_req-post-signed-id",
+		destination: testSSOURL,
+		acsURL:      testACSURL,
+		forceAuthn:  true,
+		sign:        true,
+		signKey:     priv,
+	}, spCertDER(t, certPEM))
+	stale := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	req = withRootAttrs(t, req, `xmlns:ID="_fresh" xmlns:IssueInstant="`+stale+`" xmlns:ForceAuthn="false" xmlns:Destination="https://evil.example/sso"`)
+
+	got, err := idp.parseAuthnRequest(context.Background(), req)
+	if err != nil {
+		t.Fatalf("parseAuthnRequest: %v", err)
+	}
+	if got.RequestID != "_req-post-signed-id" {
+		t.Errorf("RequestID = %q, want the signed _req-post-signed-id", got.RequestID)
+	}
+	if !got.ForceAuthn {
+		t.Error("ForceAuthn = false, want the signed true")
+	}
+}

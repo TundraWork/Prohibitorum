@@ -92,6 +92,36 @@ func parseXMLSecure(raw []byte) (*etree.Document, error) {
 	return doc, nil
 }
 
+// unmarshalSigned decodes a signed message into out the way the signature
+// sees it. encoding/xml binds a namespace declaration such as xmlns:ID="x" to
+// an untagged ID attribute field, while exclusive C14N drops an unused
+// declaration, so the declaration could rewrite a field the signature never
+// covered (PHB-268). The declarations are resolved by the inner decoder and
+// then dropped from each start element before the struct sees them.
+func unmarshalSigned(raw []byte, out any) error {
+	return xml.NewTokenDecoder(withoutNamespaceDecls{xml.NewDecoder(bytes.NewReader(raw))}).Decode(out)
+}
+
+// withoutNamespaceDecls passes tokens through with every xmlns and xmlns:*
+// attribute removed. Names arrive already resolved to namespace URIs.
+type withoutNamespaceDecls struct{ d *xml.Decoder }
+
+func (r withoutNamespaceDecls) Token() (xml.Token, error) {
+	tok, err := r.d.Token()
+	if start, ok := tok.(xml.StartElement); ok {
+		attrs := make([]xml.Attr, 0, len(start.Attr))
+		for _, a := range start.Attr {
+			if a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns") {
+				continue
+			}
+			attrs = append(attrs, a)
+		}
+		start.Attr = attrs
+		tok = start
+	}
+	return tok, err
+}
+
 // checkXMLShape streams raw's tokens once and refuses a document nested
 // deeper than maxXMLDepth or holding more than maxXMLElements elements. It
 // runs before the DOM is built, so the DOM and the recursive walks over it

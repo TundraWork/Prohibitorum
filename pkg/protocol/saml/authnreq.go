@@ -10,7 +10,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -281,7 +280,7 @@ func decodeRedirectAuthnRequest(q redirectQuery, out *crewjam.AuthnRequest) (*et
 
 // decodePostAuthnRequest decodes a HTTP-POST binding AuthnRequest:
 // r.FormValue("SAMLRequest") → base64.StdEncoding (NO inflate) → parseXMLSecure
-// → xml.Unmarshal. It mirrors decodePostLogoutRequest in slo.go. Returns the
+// → unmarshalSigned. It mirrors decodePostLogoutRequest in slo.go. Returns the
 // secure-parsed root element, which the POST binding's ENVELOPED signature is
 // verified against.
 func decodePostAuthnRequest(r *http.Request, out *crewjam.AuthnRequest) (*etree.Element, error) {
@@ -311,7 +310,7 @@ func parseAuthnRequestXML(raw []byte, out *crewjam.AuthnRequest) (*etree.Element
 	if serr != nil {
 		return nil, serr
 	}
-	if uerr := xml.Unmarshal(raw, out); uerr != nil {
+	if uerr := unmarshalSigned(raw, out); uerr != nil {
 		return nil, uerr
 	}
 	// SAML requires AuthnRequest/@ID. An empty ID would degenerate the replay
