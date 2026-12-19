@@ -10,6 +10,16 @@ import (
 	"unicode/utf8"
 )
 
+// MaxUserAgent is the most of a User-Agent header the server keeps. Real
+// browser strings are under 300 bytes.
+const MaxUserAgent = 512
+
+// UserAgent returns the part of a User-Agent header the server stores or
+// logs: one line of valid UTF-8, at most MaxUserAgent bytes.
+func UserAgent(s string) string {
+	return Line(s, MaxUserAgent)
+}
+
 // Line returns s as one line of printable text of at most maxBytes bytes:
 // invalid UTF-8 becomes U+FFFD, C0 and C1 control characters and DEL are
 // dropped, and the result is cut on a character boundary. maxBytes <= 0

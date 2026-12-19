@@ -3,6 +3,7 @@ package pairing
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"prohibitorum/pkg/authn"
 	"prohibitorum/pkg/kv"
+	"prohibitorum/pkg/textclean"
 )
 
 // authErrCode returns the *authn.AuthError.Code embedded in err, or "" if
@@ -341,5 +343,25 @@ func TestCancel_AfterApprovePreventsConsume(t *testing.T) {
 	}
 	if _, err := s.Consume(ctx, p.ID); authErrCode(err) != "pairing_not_found" {
 		t.Fatalf("Consume after Cancel: err=%v, want ErrPairingNotFound", err)
+	}
+}
+
+// An anonymous pair/begin keeps at most textclean.MaxUserAgent bytes of the
+// initiator's User-Agent, so the record's size does not follow the header's.
+func TestNew_BoundsInitiatorUA(t *testing.T) {
+	s, mem := newTestStore(t)
+	p, err := s.New(context.Background(), strings.Repeat("<", 1<<20), "127.0.0.1")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if len(p.InitiatorUA) != textclean.MaxUserAgent {
+		t.Fatalf("InitiatorUA is %d bytes, want %d", len(p.InitiatorUA), textclean.MaxUserAgent)
+	}
+	raw, err := mem.Get(context.Background(), pairingIDKey(p.ID))
+	if err != nil {
+		t.Fatalf("stored record: %v", err)
+	}
+	if len(raw) > 8<<10 {
+		t.Fatalf("stored record is %d bytes", len(raw))
 	}
 }

@@ -364,17 +364,7 @@ func (s *Server) handleMeIdentitiesLinkCallbackHTTP(w http.ResponseWriter, r *ht
 		named := authn.WithFederationName(authn.ErrUpstreamError(upstreamErr, upstreamDesc), s.enabledFederationName(r.Context(), chi.URLParam(r, "slug")))
 		ref := redirectAuthErrToError(w, r, named)
 		acct := sess.Account.ID
-		audit.RecordOrLog(r.Context(), s.Audit, audit.Record{
-			AccountID: &acct,
-			Factor:    audit.FactorFederationOIDC,
-			Event:     audit.EventFail,
-			Detail: map[string]any{
-				"reason":               "upstream_error",
-				"upstream_code":        upstreamErr,
-				"upstream_description": upstreamDesc,
-				"ref":                  ref,
-			},
-		})
+		s.recordUpstreamError(r, &acct, upstreamErr, upstreamDesc, ref)
 		return
 	}
 

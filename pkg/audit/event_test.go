@@ -1,15 +1,19 @@
 package audit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"prohibitorum/pkg/db"
+	"prohibitorum/pkg/textclean"
 )
 
 type captureQ struct {
@@ -232,5 +236,44 @@ func TestWriter_RecordAddsPATID(t *testing.T) {
 	_ = NewWriter(cap).Record(context.Background(), Record{Factor: FactorPassword, Event: EventUse})
 	if cap.got.Detail != nil {
 		t.Errorf("no PAT actor should leave Detail alone, got %s", cap.got.Detail)
+	}
+}
+
+// Request text is stored as valid UTF-8 of bounded size: PostgreSQL refuses an
+// invalid byte in a text column and a NUL escape in jsonb, and either used to
+// drop the whole row.
+func TestWriter_RecordCleansRequestText(t *testing.T) {
+	cap := &captureQ{}
+	ctx := WithRequestMeta(context.Background(), "203.0.113.7", "Mozilla\xff"+strings.Repeat("<", 1<<20))
+	callerDetail := map[string]any{
+		"upstream_code": "denied\x00" + strings.Repeat("x", 4096),
+		"nested":        map[string]any{"name": "bad\xfe"},
+		"scopes":        []string{"openid\x00"},
+		"count":         3,
+	}
+	if err := NewWriter(cap).Record(ctx, Record{Factor: FactorSession, Event: EventFail, Detail: callerDetail}); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	ua := cap.got.UserAgent.String
+	if !utf8.ValidString(ua) || len(ua) > textclean.MaxUserAgent || !strings.HasPrefix(ua, "Mozilla�") {
+		t.Fatalf("UserAgent = %q (%d bytes), want valid UTF-8 cut to %d bytes", ua[:min(len(ua), 32)], len(ua), textclean.MaxUserAgent)
+	}
+	if bytes.Contains(cap.got.Detail, []byte(`\u0000`)) || !utf8.Valid(cap.got.Detail) {
+		t.Fatalf("Detail still carries NUL or invalid UTF-8: %q", cap.got.Detail[:64])
+	}
+	var decoded struct {
+		UpstreamCode string            `json:"upstream_code"`
+		Nested       map[string]string `json:"nested"`
+		Scopes       []string          `json:"scopes"`
+		Count        int               `json:"count"`
+	}
+	if err := json.Unmarshal(cap.got.Detail, &decoded); err != nil {
+		t.Fatalf("Detail: %v", err)
+	}
+	if len(decoded.UpstreamCode) != maxDetailString || decoded.Nested["name"] != "bad�" || decoded.Scopes[0] != "openid" || decoded.Count != 3 {
+		t.Fatalf("Detail = %+v", decoded)
+	}
+	if len(callerDetail["upstream_code"].(string)) != 4096+7 {
+		t.Fatal("Record changed the caller's Detail map")
 	}
 }
