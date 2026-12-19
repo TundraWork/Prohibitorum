@@ -21,7 +21,7 @@ export const colorSchemes = [
     slug: "nord",
     kind: "ordinary",
     swatch: {
-      light: { surface: "#f8f9fb", accent: "#406593" },
+      light: { surface: "#f4f7fc", accent: "#406593" },
       dark: { surface: "#292e39", accent: "#88c0d0" },
     },
   },
@@ -53,7 +53,7 @@ export const colorSchemes = [
     slug: "lavender",
     kind: "youthful",
     swatch: {
-      light: { surface: "#f9f8fc", accent: "#8839ef" },
+      light: { surface: "#f8f6fe", accent: "#8839ef" },
       dark: { surface: "#1e1e2e", accent: "#cba6f7" },
     },
   },

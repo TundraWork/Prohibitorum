@@ -33,7 +33,7 @@
 
 /* Nord, light. */
 :root[data-scheme="nord"]:not(.dark) {
-  --background: #f8f9fb;
+  --background: #f4f7fc;
   --foreground: #2e3440;
   --card: #ffffff;
   --muted: #e5e9f0;
@@ -292,7 +292,7 @@
 
 /* Lavender, light. */
 :root[data-scheme="lavender"]:not(.dark) {
-  --background: #f9f8fc;
+  --background: #f8f6fe;
   --foreground: #4c4f69;
   --card: #ffffff;
   --muted: #e6e9ef;
