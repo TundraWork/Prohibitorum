@@ -38,13 +38,13 @@ const AuthnRequestTTL = 5 * time.Minute
 // isSHA1Algorithm / errWeakSigAlg).
 const rsaSHA256SigAlg = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
 
-// maxInflatedAuthnRequest bounds the DEFLATE-inflated size of an inbound
-// SAMLRequest. The HTTP-Redirect binding is an unauthenticated, public route:
-// an SP-controlled (or spoofed) SAMLRequest can be crafted to decompress to
-// hundreds of MB (a "decompression bomb" DoS) before any SP lookup or
-// signature check runs. We cap the inflate at 10 MB — matching crewjam/saml's
-// own DEFLATE limit — and reject anything larger.
-const maxInflatedAuthnRequest = 10 * 1024 * 1024 // 10 MB
+// maxSAMLMessage bounds the decoded size of an inbound SAMLRequest, after the
+// redirect binding's raw-DEFLATE inflate or the POST binding's base64 decode.
+// Both are public, unauthenticated routes, and the message is parsed before
+// any SP lookup or signature check, so a small compressed request must not
+// expand into a large parse. Real AuthnRequest and LogoutRequest messages are
+// a few KiB; 256 KiB leaves room for long signed requests.
+const maxSAMLMessage = 256 << 10
 
 // maxRelayStateBytes is the SAML 2.0 Bindings §3.4.3 / §3.5.3 RelayState size
 // limit (MUST NOT exceed 80 bytes). RelayState is treated opaquely (HTML-escaped
@@ -74,7 +74,7 @@ var (
 	// absent or undecodable.
 	ErrMissingSAMLRequest = errors.New("saml: SAMLRequest missing or malformed")
 	// ErrOversizeRequest is returned when the DEFLATE-inflated SAMLRequest
-	// exceeds maxInflatedAuthnRequest (decompression-bomb guard).
+	// exceeds maxSAMLMessage (decompression-bomb guard).
 	ErrOversizeRequest = errors.New("saml: SAMLRequest exceeds maximum inflated size")
 	// ErrMalformedRequest is returned for structurally invalid redirect-binding
 	// requests: duplicate redirect-binding params, a param name or a
@@ -265,16 +265,16 @@ func decodeRedirectAuthnRequest(q redirectQuery, out *crewjam.AuthnRequest) (*et
 	// Bound the inflate: this is an unauthenticated public route, so an attacker
 	// could otherwise present a small SAMLRequest that decompresses to hundreds
 	// of MB (decompression-bomb DoS) before any SP lookup / signature check. We
-	// read at most maxInflatedAuthnRequest+1 bytes and reject anything over the
+	// read at most maxSAMLMessage+1 bytes and reject anything over the
 	// cap.
 	fr := flate.NewReader(bytes.NewReader(deflated))
-	raw, err := io.ReadAll(io.LimitReader(fr, maxInflatedAuthnRequest+1))
+	raw, err := io.ReadAll(io.LimitReader(fr, maxSAMLMessage+1))
 	_ = fr.Close()
 	if err != nil {
 		return nil, fmt.Errorf("%w: SAMLRequest raw-DEFLATE stream does not decompress", ErrMissingSAMLRequest)
 	}
-	if len(raw) > maxInflatedAuthnRequest {
-		return nil, fmt.Errorf("%w: inflated %d bytes, cap is %d", ErrOversizeRequest, len(raw), maxInflatedAuthnRequest)
+	if len(raw) > maxSAMLMessage {
+		return nil, fmt.Errorf("%w: inflated %d bytes, cap is %d", ErrOversizeRequest, len(raw), maxSAMLMessage)
 	}
 	return parseAuthnRequestXML(raw, out)
 }
@@ -295,8 +295,8 @@ func decodePostAuthnRequest(r *http.Request, out *crewjam.AuthnRequest) (*etree.
 	}
 	// POST has no DEFLATE layer, but cap the decoded size sanely all the same
 	// (same bound as the inflate path in slo.go's decodePostLogoutRequest).
-	if len(raw) > maxInflatedAuthnRequest {
-		return nil, fmt.Errorf("%w: decoded %d bytes, cap is %d", ErrOversizeRequest, len(raw), maxInflatedAuthnRequest)
+	if len(raw) > maxSAMLMessage {
+		return nil, fmt.Errorf("%w: decoded %d bytes, cap is %d", ErrOversizeRequest, len(raw), maxSAMLMessage)
 	}
 	return parseAuthnRequestXML(raw, out)
 }

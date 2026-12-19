@@ -28,7 +28,9 @@ import (
 // nothing the browser did not already hold. Anyone can post a form before
 // signing in, so what is kept is bounded: a real AuthnRequest is a few KiB,
 // and a larger one is refused rather than kept; the same form posted again
-// reuses the entry it already has. The form is kept for twice the IssueInstant
+// reuses the entry it already has; and at most maxKeptForms new forms are kept
+// per window, across every SP, so the number kept is bounded too. The count
+// is not per client address: a reader past it sees the rate-limited page. The form is kept for twice the IssueInstant
 // window, so a request is refused for its age before its form expires; once
 // the request is spent its key is dropped, and a used link always ends the
 // same way.
@@ -41,11 +43,21 @@ const (
 	// and maxKeptRelayState its RelayState (the spec allows 80 bytes).
 	maxKeptSAMLRequest = 32 << 10
 	maxKeptRelayState  = 1 << 10
+	// maxKeptForms bounds the new forms kept per postContinueTTL window. A
+	// fixed window can hold the forms of two, so at most about 66 MiB is
+	// kept; a small organisation's sign-ins through POST-binding SPs stay
+	// far below 512 in ten minutes.
+	maxKeptForms     = 512
+	keptFormsRateKey = "saml:post-continue:kept"
 )
 
 // ErrKeptRequestExpired is a ?post= key with no kept form behind it: the
 // sign-in took longer than the form is kept, or the key was never issued.
 var ErrKeptRequestExpired = errors.New("saml: the kept POST request has expired")
+
+// ErrTooManyKeptRequests is a POST request that would be kept through a
+// sign-in while maxKeptForms forms are already kept in this window.
+var ErrTooManyKeptRequests = errors.New("saml: too many POST requests are waiting for a sign-in")
 
 // postContinueForm is the part of an HTTP-POST AuthnRequest the IdP reads.
 type postContinueForm struct {
@@ -79,6 +91,9 @@ func (i *IdP) keepPostRequest(ctx context.Context, r *http.Request) (string, err
 			return existing, nil
 		}
 	}
+	if !i.rl.Allow(keptFormsRateKey, maxKeptForms, postContinueTTL) {
+		return "", ErrTooManyKeptRequests
+	}
 	var buf [32]byte
 	if _, err := rand.Read(buf[:]); err != nil {
 		return "", err
@@ -91,6 +106,19 @@ func (i *IdP) keepPostRequest(ctx context.Context, r *http.Request) (string, err
 		return "", err
 	}
 	return key, nil
+}
+
+// keepPostRequestFailed answers a POST request whose form could not be kept
+// through a sign-in.
+func (i *IdP) keepPostRequestFailed(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, ErrOversizeRequest):
+		i.ssoParseError(w, r, err)
+	case errors.Is(err, ErrTooManyKeptRequests):
+		i.errorPage(w, r, "rate_limited", "post_request_keep_limit", err)
+	default:
+		i.errorPage(w, r, "server_error", "post_request_keep", err)
+	}
 }
 
 // consumeRequest spends the request's single-use ID and, for a request

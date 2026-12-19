@@ -130,12 +130,8 @@ func (i *IdP) HandleSSO(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		resume, rerr := i.ssoResumePath(ctx, r)
-		if errors.Is(rerr, ErrOversizeRequest) {
-			i.ssoParseError(w, r, rerr)
-			return
-		}
 		if rerr != nil {
-			i.errorPage(w, r, "server_error", "post_request_keep", rerr)
+			i.keepPostRequestFailed(w, r, rerr)
 			return
 		}
 		if cerr := i.redirectToChooser(w, r, authn.ChooserKindSAML, sp.EntityID, resume); cerr != nil {
@@ -161,12 +157,8 @@ func (i *IdP) HandleSSO(w http.ResponseWriter, r *http.Request) {
 		// redirect binding, the kept form's key for the POST binding. This is
 		// NOT an SP redirect, so use a plain redirect to our own login.
 		returnTo, rerr := i.ssoReturnURL(ctx, r)
-		if errors.Is(rerr, ErrOversizeRequest) {
-			i.ssoParseError(w, r, rerr)
-			return
-		}
 		if rerr != nil {
-			i.errorPage(w, r, "server_error", "post_request_keep", rerr)
+			i.keepPostRequestFailed(w, r, rerr)
 			return
 		}
 		loginURL := i.baseURL() + "/login?return_to=" + url.QueryEscape(returnTo)
@@ -286,12 +278,8 @@ func (i *IdP) HandleSSO(w http.ResponseWriter, r *http.Request) {
 				// The POST binding's request is in the body: keep its form and
 				// come back with the key instead.
 				key, kerr := i.keepPostRequest(ctx, r)
-				if errors.Is(kerr, ErrOversizeRequest) {
-					i.ssoParseError(w, r, kerr)
-					return
-				}
 				if kerr != nil {
-					i.errorPage(w, r, "server_error", "post_request_keep", kerr)
+					i.keepPostRequestFailed(w, r, kerr)
 					return
 				}
 				rawQuery = postContinueParam + "=" + key

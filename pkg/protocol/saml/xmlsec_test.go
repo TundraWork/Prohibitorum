@@ -1,18 +1,23 @@
 package saml
 
 import (
+	"bytes"
+	"compress/flate"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/beevik/etree"
+	crewjam "github.com/crewjam/saml"
 	dsig "github.com/russellhaering/goxmldsig"
 )
 
@@ -355,5 +360,35 @@ func TestXMLSecNoSignature(t *testing.T) {
 
 	if err := verifyElementSignature(el, cert); !errors.Is(err, errNoSignature) {
 		t.Fatalf("no signature: got %v, want errNoSignature", err)
+	}
+}
+
+// A message nested or repeated past the limits is refused before etree builds
+// a DOM for it (and before assertUniqueIDs recurses through it).
+func TestXMLSecRefusesDeepOrWideDocuments(t *testing.T) {
+	deep := strings.Repeat("<a>", maxXMLDepth+1) + strings.Repeat("</a>", maxXMLDepth+1)
+	wide := "<r>" + strings.Repeat("<a/>", maxXMLElements) + "</r>"
+	for name, raw := range map[string]string{"deep": deep, "wide": wide} {
+		if _, err := parseXMLSecure([]byte(raw)); !errors.Is(err, errXMLTooComplex) {
+			t.Fatalf("%s: got %v, want errXMLTooComplex", name, err)
+		}
+	}
+	atLimit := strings.Repeat("<a>", maxXMLDepth) + strings.Repeat("</a>", maxXMLDepth)
+	if _, err := parseXMLSecure([]byte(atLimit)); err != nil {
+		t.Fatalf("depth at the limit: %v", err)
+	}
+}
+
+// The redirect binding stops inflating at maxSAMLMessage: a 10 KB request that
+// expands to megabytes is refused as oversized.
+func TestDecodeRedirectAuthnRequestRefusesInflatedBomb(t *testing.T) {
+	var buf bytes.Buffer
+	fw, _ := flate.NewWriter(&buf, flate.BestCompression)
+	_, _ = fw.Write([]byte(strings.Repeat("<a/>", 2_600_000)))
+	_ = fw.Close()
+	q := redirectQuery{SAMLRequest: base64.StdEncoding.EncodeToString(buf.Bytes())}
+	var out crewjam.AuthnRequest
+	if _, err := decodeRedirectAuthnRequest(q, &out); !errors.Is(err, ErrOversizeRequest) {
+		t.Fatalf("got %v, want ErrOversizeRequest", err)
 	}
 }
