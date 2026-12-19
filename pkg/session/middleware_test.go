@@ -131,11 +131,11 @@ func TestAuthCookiesAreHostOnlyInSecureDeployments(t *testing.T) {
 			"fed state":         FedStateCookie(cfg, r, "v"),
 			"ceremony":          CeremonyCookie(cfg, r, CeremonyCookieName, "v"),
 			"conditional":       CeremonyCookie(cfg, r, ConditionalCeremonyCookieName, "v"),
-			"handoff":           HandoffCookie(cfg, "v"),
+			"handoff":           HandoffCookie(cfg, "f", "v"),
 			"pairing":           PairingCookie(cfg, "v", time.Minute),
 			"cleared fed state": ClearedFedStateCookie(cfg, r),
 			"cleared ceremony":  ClearedCeremonyCookie(cfg, r, CeremonyCookieName),
-			"cleared handoff":   ClearedHandoffCookie(cfg),
+			"cleared handoff":   ClearedHandoffCookie(cfg, "f"),
 			"cleared pairing":   ClearedPairingCookie(cfg),
 		}
 	}

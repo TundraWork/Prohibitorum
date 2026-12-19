@@ -30,6 +30,10 @@ const (
 	// accounts are signed in and nothing in the request picks one (OIDC Core
 	// §3.1.2.6).
 	errCodeAccountSelectionRequired = "account_selection_required"
+	// errCodeRequestNotSupported and errCodeRequestURINotSupported answer a
+	// request object, which this OP does not take (OIDC Core §6).
+	errCodeRequestNotSupported    = "request_not_supported"
+	errCodeRequestURINotSupported = "request_uri_not_supported"
 	// errCodeInvalidToken is the RFC 6750 §3.1 bearer-token error code used by
 	// the /userinfo endpoint when the presented access token is missing,
 	// malformed, expired, or otherwise unverifiable. It is distinct from the

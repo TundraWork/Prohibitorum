@@ -134,6 +134,13 @@ func TestDiscoverySurface(t *testing.T) {
 	if doc["authorization_response_iss_parameter_supported"] != true {
 		t.Fatalf("authorization_response_iss_parameter_supported = %v, want true", doc["authorization_response_iss_parameter_supported"])
 	}
+	// Discovery's defaults would claim request_uri and fragment responses.
+	if doc["request_parameter_supported"] != false || doc["request_uri_parameter_supported"] != false {
+		t.Fatalf("request_parameter_supported = %v, request_uri_parameter_supported = %v, want false", doc["request_parameter_supported"], doc["request_uri_parameter_supported"])
+	}
+	if modes := toStringSet(t, doc["response_modes_supported"]); len(modes) != 1 || !modes["query"] {
+		t.Fatalf("response_modes_supported = %v, want [query]", doc["response_modes_supported"])
+	}
 
 	scopes := toStringSet(t, doc["scopes_supported"])
 	if !scopes["offline_access"] {

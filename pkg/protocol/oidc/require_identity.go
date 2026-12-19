@@ -80,7 +80,7 @@ func (p *Provider) HandleRequireIdentity(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
-	if redirectURI == "" || !slices.Contains(client.RedirectUris, redirectURI) {
+	if !redirectURIRegistered(client.RedirectUris, redirectURI) {
 		p.requireIdentityError(w, r, errCodeRequireIdentityInvalidRedirectURI, "client_id", clientID)
 		return
 	}

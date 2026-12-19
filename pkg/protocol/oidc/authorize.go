@@ -60,6 +60,15 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(audit.WithPATActor(r.Context(), prin.Token.ID))
 	}
 
+	// A parameter sent twice is ambiguous (RFC 6749 §3.1): which redirect_uri
+	// or scope was meant cannot be told, so nothing is redirected.
+	for _, values := range q {
+		if len(values) > 1 {
+			p.redirectToErrorPage(w, r, errCodeInvalidRequest)
+			return
+		}
+	}
+
 	// (2) Load + validate the client. Unknown/disabled collapses to the
 	// errInvalidClient sentinel → a generic DIRECT 400 (so we neither redirect
 	// to an untrusted URI nor leak unknown-vs-disabled). Any OTHER error is a
@@ -79,8 +88,9 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// redirect_uri MUST be present and an EXACT match against the registered
-	// list. Still on the DIRECT-error side of the open-redirect guard.
-	if redirectURI == "" || !slices.Contains(client.RedirectUris, redirectURI) {
+	// list (any port for a loopback IP, RFC 8252 §7.3). Still on the
+	// DIRECT-error side of the open-redirect guard.
+	if !redirectURIRegistered(client.RedirectUris, redirectURI) {
 		p.redirectToErrorPage(w, r, errCodeInvalidRequest)
 		return
 	}
@@ -96,6 +106,16 @@ func (p *Provider) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// via redirectError.
 	if responseType != "code" {
 		redirectError(w, r, redirectURI, errCodeUnsupportedResponseType, "only response_type=code is supported", state, p.cfg.OIDC.Issuer)
+		return
+	}
+	// A request object would carry parameters this OP never reads; answering
+	// from the outer ones would not be what the client signed.
+	if q.Has("request") {
+		redirectError(w, r, redirectURI, errCodeRequestNotSupported, "request objects are not supported", state, p.cfg.OIDC.Issuer)
+		return
+	}
+	if q.Has("request_uri") {
+		redirectError(w, r, redirectURI, errCodeRequestURINotSupported, "request_uri is not supported", state, p.cfg.OIDC.Issuer)
 		return
 	}
 

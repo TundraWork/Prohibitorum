@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -156,7 +155,7 @@ func (p *Provider) ResolveLoginApplication(ctx context.Context, returnTo string)
 	}
 	if client.Disabled || !client.ForwardAuthEnabled || !client.ForwardAuthHost.Valid || client.ForwardAuthHost.String == "" ||
 		params.Get("redirect_uri") != ForwardAuthCallbackURI(client.ForwardAuthHost.String) ||
-		!slices.Contains(client.RedirectUris, params.Get("redirect_uri")) {
+		!redirectURIRegistered(client.RedirectUris, params.Get("redirect_uri")) {
 		// A client that passes the authorize handler's gates but is not
 		// forward-auth-bound is an ordinary OIDC request; the already-loaded
 		// row answers it, keeping this path at one load too.
@@ -202,7 +201,7 @@ func (p *Provider) loginApplication(ctx context.Context, label, host, kind, id s
 // loaded. A client or redirect_uri that fails the authorize checks names no
 // application.
 func (p *Provider) ordinaryOIDCApplication(ctx context.Context, client db.OidcClient, params url.Values) *LoginApplication {
-	if client.Disabled || !slices.Contains(client.RedirectUris, params.Get("redirect_uri")) {
+	if client.Disabled || !redirectURIRegistered(client.RedirectUris, params.Get("redirect_uri")) {
 		return nil
 	}
 	// The redirect_uri was matched exactly against the registered list, so its

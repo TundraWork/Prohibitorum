@@ -268,8 +268,12 @@ func (p *Provider) HandleDiscovery(w http.ResponseWriter, r *http.Request) {
 		"revocation_endpoint":    issuer + "/oauth/revoke",
 		"end_session_endpoint":   issuer + "/oidc/logout",
 
-		"scopes_supported":                      p.discoveryScopes(r.Context()),
-		"response_types_supported":              []string{"code"},
+		"scopes_supported":         p.discoveryScopes(r.Context()),
+		"response_types_supported": []string{"code"},
+		"response_modes_supported": []string{"query"},
+		// Request objects are not taken; /authorize refuses both parameters.
+		"request_parameter_supported":           false,
+		"request_uri_parameter_supported":       false,
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
 		"id_token_signing_alg_values_supported": []string{"RS256"},
 
