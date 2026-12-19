@@ -119,7 +119,6 @@ func (s *Server) providerRelaysFragment(ctx context.Context, slug string) bool {
 	return s.federationService.ProviderRelaysFragment(ctx, slug)
 }
 
-// handleFederationCallbackHTTP serves
 // maxLoggedUpstreamDescription bounds the upstream error_description written
 // to the operator log.
 const maxLoggedUpstreamDescription = 256
@@ -148,6 +147,7 @@ func (s *Server) recordUpstreamError(r *http.Request, accountID *int32, upstream
 	})
 }
 
+// handleFederationCallbackHTTP serves
 // GET /api/prohibitorum/auth/federation/{slug}/callback.
 func (s *Server) handleFederationCallbackHTTP(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
