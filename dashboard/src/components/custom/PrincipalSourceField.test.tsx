@@ -29,7 +29,9 @@ describe("PrincipalSourceField", () => {
       screen.getByRole("combobox", { name: "Subject source" }),
     ).toHaveTextContent("Username");
     expect(
-      screen.getByText("Human-readable. Freed for a later account when its account is deleted."),
+      screen.getByText(
+        "Human-readable. Freed for a later account when its account is deleted.",
+      ),
     ).toBeInTheDocument();
   });
 });
