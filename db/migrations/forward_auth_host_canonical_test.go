@@ -16,9 +16,17 @@ func TestForwardAuthHostCanonicalMigrationPostgres(t *testing.T) {
 		INSERT INTO oidc_client (client_id, display_name, redirect_uris, forward_auth_enabled, forward_auth_host) VALUES
 		  ('upper', 'U', ARRAY['https://Grafana.Example.com/.prohibitorum-forward-auth/callback'], true, 'Grafana.Example.com'),
 		  ('dotted', 'D', ARRAY['https://wiki.example.com./.prohibitorum-forward-auth/callback'], true, 'wiki.example.com.'),
-		  ('ported', 'P', ARRAY['https://ci.example.com:8443/.prohibitorum-forward-auth/callback'], true, 'ci.example.com:8443'),
+		  ('ported', 'P', ARRAY['https://ci.example.com:443/.prohibitorum-forward-auth/callback'], true, 'ci.example.com:443'),
+		  ('other-port', 'X', ARRAY['https://ci.example.com:8443/.prohibitorum-forward-auth/callback'], true, 'ci.example.com:8443'),
+		  ('underscore', 'Y', ARRAY['https://my_app.example.com/.prohibitorum-forward-auth/callback'], true, 'my_app.example.com'),
 		  ('plain', 'C', ARRAY['https://docs.example.com/.prohibitorum-forward-auth/callback'], true, 'docs.example.com'),
 		  ('oidc', 'O', ARRAY['https://RP.example.com/cb'], false, NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	injected := "x.example.com`) || Host(`y.example.com"
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO oidc_client (client_id, display_name, redirect_uris, forward_auth_enabled, forward_auth_host)
+		VALUES ('injected', 'Z', ARRAY['https://x/.prohibitorum-forward-auth/callback'], true, $1)`, injected); err != nil {
 		t.Fatal(err)
 	}
 	if err := goose.UpTo(conn, ".", 59); err != nil {
@@ -37,6 +45,28 @@ func TestForwardAuthHostCanonicalMigrationPostgres(t *testing.T) {
 		}
 		if host != want || uris != "https://"+want+"/.prohibitorum-forward-auth/callback" {
 			t.Fatalf("%s: host %q redirect_uris %q, want %q and its callback", id, host, uris, want)
+		}
+	}
+	// A host with no canonical form is kept as it was, and its application is
+	// switched off for the operator to correct.
+	for id, want := range map[string]string{
+		"other-port": "ci.example.com:8443",
+		"underscore": "my_app.example.com",
+		"injected":   injected,
+	} {
+		var host string
+		var disabled bool
+		if err := conn.QueryRowContext(ctx, `SELECT forward_auth_host, disabled FROM oidc_client WHERE client_id = $1`, id).Scan(&host, &disabled); err != nil {
+			t.Fatal(err)
+		}
+		if host != want || !disabled {
+			t.Fatalf("%s: host %q disabled %v, want %q kept and disabled", id, host, disabled, want)
+		}
+	}
+	for _, id := range []string{"upper", "dotted", "ported", "plain"} {
+		var disabled bool
+		if err := conn.QueryRowContext(ctx, `SELECT disabled FROM oidc_client WHERE client_id = $1`, id).Scan(&disabled); err != nil || disabled {
+			t.Fatalf("%s: disabled=%v err=%v, want it left enabled", id, disabled, err)
 		}
 	}
 	var uris string

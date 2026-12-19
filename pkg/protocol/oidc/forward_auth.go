@@ -141,6 +141,10 @@ type faState struct {
 	ClientID    string `json:"client_id"`
 	Verifier    string `json:"verifier"`
 	BrowserHash string `json:"browser_hash"`
+	// BindingSecure records which name verify gave the binding cookie: the
+	// callback reads that name alone, so an unprefixed cookie a sibling host
+	// planted cannot stand in for a __Host- one.
+	BindingSecure bool `json:"binding_secure"`
 }
 
 // faBindingCookieBase names the cookie that binds a forward-auth login to the
@@ -466,7 +470,7 @@ func (p *Provider) HandleForwardAuthVerify(w http.ResponseWriter, r *http.Reques
 	}
 	stateID, serr := mintFAState(ctx, p.kv, faState{
 		OriginalURL: original, ClientID: client.ClientID, Verifier: verifier,
-		BrowserHash: faBindingHash(binding.Value),
+		BrowserHash: faBindingHash(binding.Value), BindingSecure: secure,
 	}, faStateTTL)
 	if serr != nil {
 		requestID := weberr.RequestIDFromContext(ctx)
@@ -681,21 +685,16 @@ func (p *Provider) HandleForwardAuthCallback(w http.ResponseWriter, r *http.Requ
 }
 
 // faStateFromThisBrowser reports whether the callback request carries the
-// login-binding cookie whose digest the state recorded. The callback is always
-// https (ForwardAuthCallbackURI), while verify named the cookie by the scheme
-// the proxy reported, so either name is read; a value someone else planted
-// under the unprefixed name cannot match a digest taken from the browser's own.
+// login-binding cookie whose digest the state recorded, under the name verify
+// gave it. The callback is always https (ForwardAuthCallbackURI) while verify
+// named the cookie by the scheme the proxy reported, so the state says which.
 func faStateFromThisBrowser(r *http.Request, st *faState) bool {
 	if st.BrowserHash == "" {
 		return false
 	}
-	for _, secure := range []bool{true, false} {
-		if c, err := r.Cookie(faBindingCookieName(secure)); err == nil && c.Value != "" &&
-			subtle.ConstantTimeCompare([]byte(faBindingHash(c.Value)), []byte(st.BrowserHash)) == 1 {
-			return true
-		}
-	}
-	return false
+	c, err := r.Cookie(faBindingCookieName(st.BindingSecure))
+	return err == nil && c.Value != "" &&
+		subtle.ConstantTimeCompare([]byte(faBindingHash(c.Value)), []byte(st.BrowserHash)) == 1
 }
 
 // faClearCookie returns a forward-auth cookie set to expire immediately,

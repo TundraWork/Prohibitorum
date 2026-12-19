@@ -75,6 +75,11 @@ func TestForwardAuthCallback_OnlyTheBrowserThatStartedTheLogin(t *testing.T) {
 			return &http.Cookie{Name: b.Name, Value: strings.Repeat("A", 43)}
 		}, false},
 		{"state value as cookie", nil, false},
+		// A sibling host can set the unprefixed name for the parent domain;
+		// an https login reads only the __Host- one.
+		{"unprefixed name", func(b *http.Cookie) *http.Cookie {
+			return &http.Cookie{Name: faBindingCookieName(false), Value: b.Value}
+		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, store, ra := newFAProviderAudit(&fakeFAQueries{faClient: svcFAClient})

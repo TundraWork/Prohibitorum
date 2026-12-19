@@ -57,7 +57,7 @@ func TestForwardAuth_Session_RoundTrip(t *testing.T) {
 func TestForwardAuth_State_SingleUse(t *testing.T) {
 	ctx := context.Background()
 	store := kv.NewMemoryStore()
-	id, err := mintFAState(ctx, store, faState{BrowserHash: faBindingHash(testFABinding), OriginalURL: "https://app.acme.io/foo", ClientID: "svc", Verifier: "v"}, 5*time.Minute)
+	id, err := mintFAState(ctx, store, faState{BrowserHash: faBindingHash(testFABinding), BindingSecure: true, OriginalURL: "https://app.acme.io/foo", ClientID: "svc", Verifier: "v"}, 5*time.Minute)
 	if err != nil {
 		t.Fatalf("mint: %v", err)
 	}
@@ -653,7 +653,7 @@ func TestForwardAuthCallback_Success(t *testing.T) {
 
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 	stateID, err := mintFAState(ctx, store, faState{
-		BrowserHash: faBindingHash(testFABinding),
+		BrowserHash: faBindingHash(testFABinding), BindingSecure: true,
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    verifier,
@@ -706,7 +706,7 @@ func TestForwardAuthCallback_RefusesPATCode(t *testing.T) {
 
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 	stateID, err := mintFAState(ctx, store, faState{
-		BrowserHash: faBindingHash(testFABinding),
+		BrowserHash: faBindingHash(testFABinding), BindingSecure: true,
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    verifier,
@@ -787,7 +787,7 @@ func TestForwardAuthCallback_OffHostOriginalURL_RedirectsToHostRoot(t *testing.T
 			ctx := context.Background()
 			p, store := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 			verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
-			stateID, err := mintFAState(ctx, store, faState{BrowserHash: faBindingHash(testFABinding), OriginalURL: original, ClientID: "svc", Verifier: verifier}, 5*time.Minute)
+			stateID, err := mintFAState(ctx, store, faState{BrowserHash: faBindingHash(testFABinding), BindingSecure: true, OriginalURL: original, ClientID: "svc", Verifier: verifier}, 5*time.Minute)
 			if err != nil {
 				t.Fatalf("mintFAState: %v", err)
 			}
@@ -824,7 +824,7 @@ func TestForwardAuthCallback_ProxyRewritesHost_KeepsOriginalURL(t *testing.T) {
 	ctx := context.Background()
 	p, store := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
-	stateID, err := mintFAState(ctx, store, faState{BrowserHash: faBindingHash(testFABinding), OriginalURL: "https://app.acme.io/foo", ClientID: "svc", Verifier: verifier}, 5*time.Minute)
+	stateID, err := mintFAState(ctx, store, faState{BrowserHash: faBindingHash(testFABinding), BindingSecure: true, OriginalURL: "https://app.acme.io/foo", ClientID: "svc", Verifier: verifier}, 5*time.Minute)
 	if err != nil {
 		t.Fatalf("mintFAState: %v", err)
 	}
@@ -855,7 +855,7 @@ func TestForwardAuthCallback_PKCEMismatch_Rejected(t *testing.T) {
 
 	// state.Verifier="wrong" but code carries challenge for "right"
 	stateID, err := mintFAState(ctx, store, faState{
-		BrowserHash: faBindingHash(testFABinding),
+		BrowserHash: faBindingHash(testFABinding), BindingSecure: true,
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    "wrong-verifier",
@@ -897,7 +897,7 @@ func TestForwardAuthCallback_ClientMismatch_Rejected(t *testing.T) {
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 	// state says client "svc" but code carries "other-client"
 	stateID, err := mintFAState(ctx, store, faState{
-		BrowserHash: faBindingHash(testFABinding),
+		BrowserHash: faBindingHash(testFABinding), BindingSecure: true,
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    verifier,
@@ -937,7 +937,7 @@ func TestForwardAuthCallback_RedirectURIMismatch_Rejected(t *testing.T) {
 
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 	stateID, err := mintFAState(ctx, store, faState{
-		BrowserHash: faBindingHash(testFABinding),
+		BrowserHash: faBindingHash(testFABinding), BindingSecure: true,
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    verifier,
@@ -978,7 +978,7 @@ func TestForwardAuthCallback_UsedState_Rejected(t *testing.T) {
 
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 	stateID, err := mintFAState(ctx, store, faState{
-		BrowserHash: faBindingHash(testFABinding),
+		BrowserHash: faBindingHash(testFABinding), BindingSecure: true,
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    verifier,
@@ -1023,7 +1023,7 @@ func TestForwardAuthCallback_UsedCode_Rejected(t *testing.T) {
 
 	mintAndConsume := func() (string, string) {
 		stateID, err := mintFAState(ctx, store, faState{
-			BrowserHash: faBindingHash(testFABinding),
+			BrowserHash: faBindingHash(testFABinding), BindingSecure: true,
 			OriginalURL: "https://app.acme.io/foo",
 			ClientID:    "svc",
 			Verifier:    verifier,
@@ -1055,7 +1055,7 @@ func TestForwardAuthCallback_UsedCode_Rejected(t *testing.T) {
 
 	// Second call: same code, fresh state — consumeCode must reject the used code
 	stateID2, _ := mintFAState(ctx, store, faState{
-		BrowserHash: faBindingHash(testFABinding),
+		BrowserHash: faBindingHash(testFABinding), BindingSecure: true,
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    verifier,
@@ -1078,7 +1078,7 @@ func TestForwardAuthCallback_MissingCode_Rejected(t *testing.T) {
 	p.cfg.ForwardAuth.SessionTTL = time.Hour
 
 	stateID, err := mintFAState(ctx, store, faState{
-		BrowserHash: faBindingHash(testFABinding),
+		BrowserHash: faBindingHash(testFABinding), BindingSecure: true,
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    "v",

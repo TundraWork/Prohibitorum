@@ -83,6 +83,31 @@ func (s *SessionStore) acquireMutationLease(ctx context.Context, accountID int32
 	return lease, nil
 }
 
+// Load holds the account's mutation lease for one compare-and-swap, so a
+// revocation that finds it taken waits for it rather than giving up and
+// leaving every session in place. revokeLeaseWait bounds the wait far above
+// that critical section; a lease still held after it belongs to a holder
+// that stalled, and the revocation reports the failure.
+const (
+	revokeLeaseWait  = 2 * time.Second
+	revokeLeaseRetry = 10 * time.Millisecond
+)
+
+func (s *SessionStore) waitForMutationLease(ctx context.Context, accountID int32) (sessionMutationLease, error) {
+	deadline := time.Now().Add(revokeLeaseWait)
+	for {
+		lease, err := s.acquireMutationLease(ctx, accountID)
+		if !errors.Is(err, errSessionMutationLeaseUnavailable) || time.Now().After(deadline) {
+			return lease, err
+		}
+		select {
+		case <-ctx.Done():
+			return sessionMutationLease{}, ctx.Err()
+		case <-time.After(revokeLeaseRetry):
+		}
+	}
+}
+
 func (s *SessionStore) releaseMutationLease(ctx context.Context, lease sessionMutationLease) {
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionMutationCleanupLimit)
 	defer cancel()
@@ -575,8 +600,19 @@ func (s *SessionStore) RevokeOthersForAccount(ctx context.Context, accountID int
 }
 
 func (s *SessionStore) revokeAccountSessions(ctx context.Context, accountID int32, keep string) (int, error) {
-	lease, err := s.acquireMutationLease(ctx, accountID)
+	// The rows are stamped whatever happens to the KV half: the stamp alone
+	// ends what the sessions signed in to, and stamping twice is harmless.
+	stamp := func() error {
+		if keep == "" {
+			return s.q.RevokeAllSessionsByAccount(ctx, accountID)
+		}
+		return s.q.RevokeOtherSessionsByAccount(ctx, db.RevokeOtherSessionsByAccountParams{AccountID: accountID, ID: keep})
+	}
+	lease, err := s.waitForMutationLease(ctx, accountID)
 	if err != nil {
+		if pgErr := stamp(); pgErr != nil {
+			return 0, errors.Join(fmt.Errorf("session: revoke-all lease: %w", err), fmt.Errorf("session: revoke-all pg: %w", pgErr))
+		}
 		return 0, fmt.Errorf("session: revoke-all lease: %w", err)
 	}
 	defer s.releaseMutationLease(ctx, lease)
@@ -612,13 +648,7 @@ func (s *SessionStore) revokeAccountSessions(ctx context.Context, accountID int3
 			break
 		}
 	}
-	var pgErr error
-	if keep == "" {
-		pgErr = s.q.RevokeAllSessionsByAccount(ctx, accountID)
-	} else {
-		pgErr = s.q.RevokeOtherSessionsByAccount(ctx, db.RevokeOtherSessionsByAccountParams{AccountID: accountID, ID: keep})
-	}
-	if pgErr != nil && firstErr == nil {
+	if pgErr := stamp(); pgErr != nil && firstErr == nil {
 		firstErr = fmt.Errorf("session: revoke-all pg: %w", pgErr)
 	}
 	owned, leaseErr := s.kv.CompareAndSwap(ctx, lease.key, lease.owner, lease.owner, sessionMutationLeaseTTL)
