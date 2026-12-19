@@ -31,7 +31,9 @@ type faSession struct {
 	raw       string // exact stored bytes for renewal; never serialized
 }
 
-func faSessionKey(token string) string { return "fa:session:" + token }
+// faSessionKey stores a forward-auth session under the digest of its cookie
+// token (kv.TokenKey): reading the store yields no usable cookie.
+func faSessionKey(token string) string { return kv.TokenKey("fa:session:", token) }
 
 // mintFASession stores a forward-auth session in KV and returns the opaque token.
 func mintFASession(ctx context.Context, store kv.Store, s faSession, ttl time.Duration) (string, error) {
@@ -152,7 +154,7 @@ type faSignOut struct {
 	AccountID int32 `json:"account_id"`
 }
 
-func faSignOutKey(token string) string { return "fa:signout:" + token }
+func faSignOutKey(token string) string { return kv.TokenKey("fa:signout:", token) }
 
 // faSignOutTTL bounds a sign-out pass; the browser follows the redirect that
 // carries it at once.

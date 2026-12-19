@@ -51,12 +51,13 @@ type authCode struct {
 	PATID int32 `json:"pat_id,omitempty"`
 }
 
-// codeKey is the KV key under which a live authorization code is stored.
-func codeKey(code string) string { return "oidc:code:" + code }
+// codeKey is the KV key under which a live authorization code is stored: the
+// digest of the code (kv.TokenKey), never the code itself.
+func codeKey(code string) string { return kv.TokenKey("oidc:code:", code) }
 
 // usedKey is the KV key under which the replay marker (the refresh family the
 // code minted) is recorded after the code is consumed.
-func usedKey(code string) string { return "oidc:code:used:" + code }
+func usedKey(code string) string { return kv.TokenKey("oidc:code:used:", code) }
 
 // mintCode generates a fresh single-use authorization code, JSON-encodes the
 // authCode state, and stores it under codeKey with the given ttl (the caller

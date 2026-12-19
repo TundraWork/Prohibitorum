@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"prohibitorum/pkg/kv"
 	"strings"
 	"time"
 )
@@ -165,9 +166,11 @@ func validateAdapterState(state json.RawMessage) error {
 	return nil
 }
 
-func FlowKey(token string) string     { return "federation:flow:" + token }
-func FlowLockKey(token string) string { return "federation:flow:" + token + ":lock" }
-func ConfirmKey(token string) string  { return "federation:confirm:" + token }
+// FlowKey, FlowLockKey and ConfirmKey store a flow or confirmation under the
+// digest of its token (kv.TokenKey), never the token itself.
+func FlowKey(token string) string     { return kv.TokenKey("federation:flow:", token) }
+func FlowLockKey(token string) string { return FlowKey(token) + ":lock" }
+func ConfirmKey(token string) string  { return kv.TokenKey("federation:confirm:", token) }
 
 func BrowserDigest(token string) string {
 	digest := sha256.Sum256([]byte(token))

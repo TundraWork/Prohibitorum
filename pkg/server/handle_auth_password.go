@@ -43,6 +43,7 @@ import (
 	"prohibitorum/pkg/authn"
 	"prohibitorum/pkg/credential/password"
 	"prohibitorum/pkg/credential/totp"
+	"prohibitorum/pkg/kv"
 	sessstore "prohibitorum/pkg/session"
 )
 
@@ -55,7 +56,9 @@ type partialSession struct {
 	Remember bool `json:"remember,omitempty"`
 }
 
-func partialSessionKey(token string) string { return "partial_session:" + token }
+// partialSessionKey stores a partial session under the digest of its token
+// (kv.TokenKey), never the token itself.
+func partialSessionKey(token string) string { return kv.TokenKey("partial_session:", token) }
 
 // writePasswordBeginFailure answers a failed /auth/password/begin. hashErr is
 // the error of the argon2id run the failure branch made (the dummy, or Verify's
