@@ -65,7 +65,7 @@ func insertInviteIdentityTx(ctx context.Context, q db.Querier, w audit.Writer, a
 			Event:  audit.EventFail,
 			Detail: map[string]any{"reason": "identity_conflict"},
 		})
-		return 0, authn.ErrFederationIdentityConflict(provider.DisplayName)
+		return 0, authn.ErrFederationIdentityConflict(provider.Slug, provider.DisplayName)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("enrollment: check invite identity: %w", err)
@@ -84,7 +84,7 @@ func insertInviteIdentityTx(ctx context.Context, q db.Querier, w audit.Writer, a
 				Event:  audit.EventFail,
 				Detail: map[string]any{"reason": "identity_conflict"},
 			})
-			return 0, authn.ErrFederationIdentityConflict(provider.DisplayName)
+			return 0, authn.ErrFederationIdentityConflict(provider.Slug, provider.DisplayName)
 		}
 		return 0, fmt.Errorf("enrollment: insert invite identity: %w", err)
 	}

@@ -815,8 +815,8 @@ func TestSSOAppAccessDeniedInteractive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse Location: %v", err)
 	}
-	if got := u.Query().Get("app"); got != "Acme Cloud" {
-		t.Fatalf("error page app= should be the SP display name, got %q", got)
+	if got := deniedApplication(t, h, u); got != "Acme Cloud" {
+		t.Fatalf("the denial's return_to names %q, want the SP display name", got)
 	}
 	// No assertion issued → no saml_session row, no SAMLResponse.
 	if rows := h.q.sessions(); len(rows) != 0 {
@@ -1222,5 +1222,46 @@ func TestSSOReplayAuditRecord(t *testing.T) {
 	}
 	if got := rec.Detail["sp"]; got != testSPEntityID {
 		t.Errorf("audit detail sp = %v, want %q", got, testSPEntityID)
+	}
+}
+
+// deniedApplication is the application the error page names for a denial
+// link: the label the login context resolves from its return_to. The link
+// itself must carry no name.
+func deniedApplication(t *testing.T, h *ssoHarness, link *url.URL) string {
+	t.Helper()
+	if link.Query().Has("app") {
+		t.Fatalf("denial link carries an application name: %q", link)
+	}
+	returnTo := link.Query().Get("return_to")
+	if returnTo == "" {
+		t.Fatalf("denial link has no return_to: %q", link)
+	}
+	app, ok, err := h.idp.LoginContext(context.Background(), mustParse(t, testIdPOrigin+returnTo))
+	if err != nil || !ok {
+		t.Fatalf("return_to %q does not resolve: ok=%v err=%v", returnTo, ok, err)
+	}
+	return app.Label
+}
+
+// A POST-binding request is kept, so its denial names the application and
+// can be run again from the kept form.
+func TestSSOAppAccessDeniedPostBindingKeepsRequest(t *testing.T) {
+	sp := ssoSP()
+	sp.DisplayName = "Acme Cloud"
+	h := newSSOHarness(t, sp)
+	h.q.denied = true
+	req := h.signedPost(t, "_sso-denied-post", liveSession(testAccount()))
+	rec := httptest.NewRecorder()
+	h.idp.HandleSSO(rec, req)
+	u, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil || rec.Code != http.StatusFound {
+		t.Fatalf("status %d Location %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if !strings.HasPrefix(u.Query().Get("return_to"), "/saml/sso?post=") {
+		t.Fatalf("return_to = %q, want the kept form's address", u.Query().Get("return_to"))
+	}
+	if got := deniedApplication(t, h, u); got != "Acme Cloud" {
+		t.Fatalf("denial names %q, want Acme Cloud", got)
 	}
 }

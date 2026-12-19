@@ -4,6 +4,7 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 import { describeErrorLanding, landingAccountCondition } from "@/api/errors";
 import {
   browserAccountsQueryOptions,
+  publicFederationProvidersQueryOptions,
   sessionQueryOptions,
 } from "@/api/queries";
 import { followRedirect, isSitePath, sitePathOf } from "@/app/redirect";
@@ -20,8 +21,10 @@ import { Route } from "@/routes/_public.error";
 /**
  * A flow the server could not continue, in the shape of a public page that
  * failed to load: what happened, a reference an administrator can look up,
- * and one way out. `error_description` is never shown: the server does not
- * set it, and anyone can put words there.
+ * and one way out. Text from the link is never shown, because anyone can
+ * write a link: not `error_description`, and not an application's or a
+ * provider's name. The application is named from the address the flow started
+ * from and the provider from its slug, both as the server knows them.
  */
 export function ErrorLandingPage() {
   const search = Route.useSearch();
@@ -31,19 +34,25 @@ export function ErrorLandingPage() {
   const router = useRouter();
   const navigate = useNavigate();
 
+  const { data: providers } = useQuery({
+    ...publicFederationProvidersQueryOptions(),
+    enabled: search.federation !== undefined,
+  });
+  const federationName = providers?.find(
+    (provider) => provider.slug === search.federation,
+  )?.displayName;
   const message = describeErrorLanding({
     code: search.error,
     reason: search.reason,
-    federationName: search.federationName,
+    federationName,
     instance,
   });
   const ref = search.ref;
   // A failure on the way to an application names it as the sign-in page
   // did, icon and all, when the address it started from says which one.
-  // The name in the link is only a fallback for a denial whose address
-  // names nothing the server can resolve.
+  // Otherwise the page names no application.
   const application = useReturnToApplication(search.return_to);
-  const app = application?.label ?? search.app;
+  const app = application?.label;
   // Two failures carry the address the flow started from, because running it
   // again is the one remedy: a transient authorize failure, and a denial an
   // administrator can lift while the user waits. Only an address the denial
@@ -86,11 +95,6 @@ export function ErrorLandingPage() {
             name={application.label}
             host={application.host}
             iconUrl={application.iconUrl}
-          />
-        ) : search.reason === "app_access_denied" && app ? (
-          <AppStrip
-            lead={<Trans id="login.signing_in_to">You're signing in to</Trans>}
-            name={app}
           />
         ) : undefined
       }
@@ -202,9 +206,9 @@ export function ErrorLandingPage() {
 /**
  * The address a denial or a transient authorize failure left to run again,
  * when the link carries one this site can offer. A denial names the flow it
- * stopped — an authorize request or a require-identity entry, either shape —
- * while a transient failure only re-runs an authorize request. Anything else
- * is not a re-run this page offers.
+ * stopped — an authorize request, a require-identity entry (either shape) or
+ * a SAML request — while a transient failure only re-runs an authorize
+ * request. Anything else is not a re-run this page offers.
  */
 function retryAddress(
   error: string | undefined,
@@ -215,8 +219,11 @@ function retryAddress(
   if (reason === "app_access_denied") {
     const path = sitePathOf(returnTo);
     if (path === undefined) return undefined;
+    const pathname = path.split("?")[0];
     return path.startsWith("/oauth/authorize") ||
-      path.startsWith("/api/prohibitorum/require-identity")
+      path.startsWith("/api/prohibitorum/require-identity") ||
+      pathname === "/saml/sso" ||
+      pathname === "/saml/sso/init"
       ? path
       : undefined;
   }

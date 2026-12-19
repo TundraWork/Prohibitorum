@@ -829,10 +829,10 @@ func TestAuthorize_AppAccessDenied_Interactive(t *testing.T) {
 	if !strings.HasPrefix(loc, wantPrefix) {
 		t.Fatalf("denied user must go to the IdP /error page, got %q", loc)
 	}
-	// The app display name must round-trip in the app= param.
+	// The page names the client from return_to; the link carries no name.
 	u, _ := url.Parse(loc)
-	if got := u.Query().Get("app"); got != "Acme Console" {
-		t.Fatalf("error page app= should be the client display name, got %q", got)
+	if u.Query().Has("app") {
+		t.Fatalf("error page link carries an application name: %q", loc)
 	}
 	// The denial carries the authorize address: a user who waits for an
 	// administrator to grant access can re-run it from the error page.

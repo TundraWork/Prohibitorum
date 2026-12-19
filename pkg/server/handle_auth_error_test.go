@@ -771,10 +771,12 @@ func TestRedirectAuthErrToErrorReturn_AuthErrorStaysDebug(t *testing.T) {
 	}
 }
 
+// The link names the provider by its slug only: its display name stays out,
+// so the error page shows the name it looks up rather than text in the link.
 func TestRedirectAuthErrToErrorReturn_ProjectsOnlyNamedFederationDetail(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/federation/callback", nil)
-	err := authn.ErrFederationIdentityConflict("A&B + <身份>")
+	err := authn.ErrFederationIdentityConflict("corp-sso", "A&B + <身份>")
 	err.Details["accountID"] = int32(42)
 	redirectAuthErrToErrorReturn(rec, req, err, "/security")
 
@@ -784,22 +786,22 @@ func TestRedirectAuthErrToErrorReturn_ProjectsOnlyNamedFederationDetail(t *testi
 		t.Fatal(parseErr)
 	}
 	query := target.Query()
-	if query.Get("federationName") != "A&B + <身份>" || query.Get("return_to") != "/security" {
-		t.Fatalf("Location = %q, want encoded federation name and return target", location)
+	if query.Get("federation") != "corp-sso" || query.Get("return_to") != "/security" {
+		t.Fatalf("Location = %q, want the provider slug and return target", location)
 	}
 	for key := range query {
 		switch key {
-		case "error", "ref", "return_to", "federationName":
+		case "error", "ref", "return_to", "federation":
 		default:
 			t.Fatalf("Location leaked non-public detail %q: %q", key, location)
 		}
 	}
 }
 
-func TestRedirectAuthErrToErrorReturn_ForwardsFederationNameForNamedCodes(t *testing.T) {
+func TestRedirectAuthErrToErrorReturn_ForwardsFederationSlugForNamedCodes(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/federation/callback", nil)
-	err := authn.WithFederationName(authn.ErrInviteRequired(), "Corporate SSO")
+	err := authn.WithFederation(authn.ErrInviteRequired(), "corp-sso", "Corporate SSO")
 	redirectAuthErrToErrorReturn(rec, req, err, "")
 
 	target, parseErr := url.Parse(rec.Header().Get("Location"))
@@ -807,7 +809,7 @@ func TestRedirectAuthErrToErrorReturn_ForwardsFederationNameForNamedCodes(t *tes
 		t.Fatal(parseErr)
 	}
 	query := target.Query()
-	if query.Get("error") != "invite_required" || query.Get("federationName") != "Corporate SSO" {
+	if query.Get("error") != "invite_required" || query.Get("federation") != "corp-sso" || query.Has("federationName") {
 		t.Fatalf("Location = %q, want invite_required naming the provider", rec.Header().Get("Location"))
 	}
 }
@@ -816,11 +818,11 @@ func TestRedirectAuthErrToErrorReturn_OmitsFederationNameForUnnamedCodes(t *test
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/federation/callback", nil)
 	err := authn.ErrFederationStateInvalid()
-	err.Details = map[string]any{"federationName": "must not appear"}
+	err.Details = map[string]any{"federation": "must-not-appear", "federationName": "must not appear"}
 	redirectAuthErrToErrorReturn(rec, req, err, "")
 
 	location := rec.Header().Get("Location")
-	if !strings.Contains(location, "error=federation_state_invalid") || strings.Contains(location, "federationName") {
+	if !strings.Contains(location, "error=federation_state_invalid") || strings.Contains(location, "federation=") || strings.Contains(location, "federationName") {
 		t.Fatalf("Location leaked detail for federation_state_invalid: %q", location)
 	}
 }

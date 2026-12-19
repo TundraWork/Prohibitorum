@@ -2350,7 +2350,7 @@ func TestServiceResolverErrorsCarryProviderName(t *testing.T) {
 		adapter.advance = func(json.RawMessage, ActionInput) (AdvanceResult, error) {
 			return AdvanceResult{Identity: &VerifiedIdentity{Issuer: "iss", Subject: "sub"}}, nil
 		}
-		resolver.err = authn.ErrFederationIdentityConflict("Resolver Name")
+		resolver.err = authn.ErrFederationIdentityConflict("resolver", "Resolver Name")
 		begin, err := service.BeginPublic(context.Background(), "corp", "/", false)
 		if err != nil {
 			t.Fatal(err)

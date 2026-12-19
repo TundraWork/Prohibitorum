@@ -203,8 +203,11 @@ func (i *IdP) HandleSSO(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Interactive: send the user to the IdP's own /error page.
-		u := i.withAccountRef(r, i.baseURL()+"/error?reason=app_access_denied&app="+url.QueryEscape(sp.DisplayName), sess.Data.AccountID)
-		http.Redirect(w, r, u, http.StatusFound)
+		// The page names the application from this request's address and
+		// offers to run it again; a POST-binding request is kept to have one.
+		// A request that cannot be kept gets the page without either.
+		returnTo, _ := i.ssoResumePath(ctx, r)
+		http.Redirect(w, r, i.accessDeniedURL(r, returnTo, sess.Data.AccountID), http.StatusFound)
 		return
 	}
 

@@ -555,7 +555,7 @@ func applyInviteProvision(
 			emitFail(ctx, w, idp, identity, "identity_conflict", map[string]any{
 				"bound_account_id": existing.AccountID,
 			})
-			return ResolveOutcome{}, authn.ErrFederationIdentityConflict(idp.DisplayName)
+			return ResolveOutcome{}, authn.ErrFederationIdentityConflict(idp.Slug, idp.DisplayName)
 		case !errors.Is(err, pgx.ErrNoRows):
 			return ResolveOutcome{}, fmt.Errorf("federation: authoritative identity lookup: %w", err)
 		}
@@ -593,7 +593,7 @@ func applyInviteProvision(
 			emitFail(ctx, w, idp, identity, "invite_slug_mismatch", map[string]any{
 				"enrollment_expected_slug": bound,
 			})
-			return ResolveOutcome{}, authn.ErrFederationInviteProviderMismatch(idp.DisplayName)
+			return ResolveOutcome{}, authn.ErrFederationInviteProviderMismatch(idp.Slug, idp.DisplayName)
 		}
 
 		username := identity.Username
@@ -695,7 +695,7 @@ func applyInviteProvision(
 				// the authoritative lookup and this insert. Same collapse
 				// onto invite_required; the rollback re-opens the invite.
 				emitFail(ctx, w, idp, identity, "identity_conflict", nil)
-				return ResolveOutcome{}, authn.ErrFederationIdentityConflict(idp.DisplayName)
+				return ResolveOutcome{}, authn.ErrFederationIdentityConflict(idp.Slug, idp.DisplayName)
 			}
 			return ResolveOutcome{}, fmt.Errorf("federation/oidc: insert account_identity: %w", err)
 		}
@@ -765,7 +765,7 @@ func attachInviteIdentity(
 			UpstreamSub: identity.Subject,
 		}); err == nil {
 			emitFail(ctx, w, idp, identity, "identity_conflict", nil)
-			return ResolveOutcome{}, authn.ErrFederationIdentityConflict(idp.DisplayName)
+			return ResolveOutcome{}, authn.ErrFederationIdentityConflict(idp.Slug, idp.DisplayName)
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return ResolveOutcome{}, fmt.Errorf("federation: authoritative identity lookup: %w", err)
 		}
@@ -787,7 +787,7 @@ func attachInviteIdentity(
 			emitFail(ctx, w, idp, identity, "invite_slug_mismatch", map[string]any{
 				"enrollment_expected_slug": bound,
 			})
-			return ResolveOutcome{}, authn.ErrFederationInviteProviderMismatch(idp.DisplayName)
+			return ResolveOutcome{}, authn.ErrFederationInviteProviderMismatch(idp.Slug, idp.DisplayName)
 		}
 
 		avatarURL := pgtype.Text{}

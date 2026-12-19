@@ -165,7 +165,7 @@ func (s *Server) handleFederationCallbackHTTP(w http.ResponseWriter, r *http.Req
 		// redirect to the SPA /error page.
 		// The /error redirect names the provider when it is enabled, and its
 		// ref goes on the audit row so the two correlate.
-		named := authn.WithFederationName(authn.ErrUpstreamError(upstreamErr, upstreamDesc), s.enabledFederationName(r.Context(), chi.URLParam(r, "slug")))
+		named := authn.WithFederation(authn.ErrUpstreamError(upstreamErr, upstreamDesc), chi.URLParam(r, "slug"), s.enabledFederationName(r.Context(), chi.URLParam(r, "slug")))
 		ref := redirectAuthErrToError(w, r, named)
 		s.recordUpstreamError(r, nil, upstreamErr, upstreamDesc, ref)
 		return

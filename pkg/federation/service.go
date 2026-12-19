@@ -218,7 +218,7 @@ func (s *Service) begin(ctx context.Context, provider Provider, intent Intent, r
 	}
 	if !definition.Ready(provider) {
 		if provider.Protocol == "vrchat" {
-			return nil, authn.WithFederationName(authn.ErrProviderNotReady(), provider.DisplayName)
+			return nil, authn.WithFederation(authn.ErrProviderNotReady(), provider.Slug, provider.DisplayName)
 		}
 		return nil, ErrProviderUnready
 	}
@@ -610,12 +610,12 @@ func (s *Service) recordFailure(ctx context.Context, state *FlowState, request *
 		s.recordVRChatFailure(ctx, state, providerSlug, err)
 		if ok {
 			logFlowFailure(ctx, reason, cause, providerSlug, request)
-			return authn.WithFederationName(publicErr, providerName)
+			return authn.WithFederation(publicErr, providerSlug, providerName)
 		}
-		return authn.WithFederationName(err, providerName)
+		return authn.WithFederation(err, providerSlug, providerName)
 	}
 	if !ok {
-		return authn.WithFederationName(err, providerName)
+		return authn.WithFederation(err, providerSlug, providerName)
 	}
 	logFlowFailure(ctx, reason, cause, providerSlug, request)
 	detail := map[string]any{"reason": string(reason)}
@@ -635,7 +635,7 @@ func (s *Service) recordFailure(ctx context.Context, state *FlowState, request *
 		Event:     audit.EventFail,
 		Detail:    detail,
 	})
-	return authn.WithFederationName(publicErr, providerName)
+	return authn.WithFederation(publicErr, providerSlug, providerName)
 }
 
 func (s *Service) recordVRChatFailure(ctx context.Context, state *FlowState, providerSlug string, err error) {
@@ -776,12 +776,12 @@ func (s *Service) restoreAfterFailure(ctx context.Context, request AdvanceReques
 			// Preserve the typed flow failure: it unwraps to both the stable
 			// public AuthError and the resolver sentinel used by retry logic.
 		case FailureLinkConflict:
-			publicErr = authn.ErrFederationIdentityConflict(providerName)
+			publicErr = authn.ErrFederationIdentityConflict(providerSlug, providerName)
 		default:
 			publicErr = projected
 		}
 	}
-	publicErr = authn.WithFederationName(publicErr, providerName)
+	publicErr = authn.WithFederation(publicErr, providerSlug, providerName)
 	restored := s.restore(ctx, request.FlowID, state, originalRaw, publicErr, requireUsername)
 	auditCause := cause
 	if errors.Is(restored, ErrKVUnavailable) {

@@ -624,8 +624,8 @@ func TestEnrollmentStartFederation_BoundInviteWithDifferingProviderRejected(t *t
 	if !strings.HasPrefix(loc, "/error?error=federation_invite_provider_mismatch&ref=") {
 		t.Errorf("Location: want provider-mismatch error, got %q", loc)
 	}
-	if !strings.Contains(loc, "federationName=Mock+OP") {
-		t.Errorf("Location must include the selected provider display name, got %q", loc)
+	if !strings.Contains(loc, "federation=some-other-idp") || strings.Contains(loc, "federationName=") {
+		t.Errorf("Location must name the selected provider by slug only, got %q", loc)
 	}
 	assertAuditReason(t, h.q, "invite_slug_mismatch")
 }
@@ -639,8 +639,8 @@ func TestEnrollmentStartFederation_MismatchSurvivesSelectedProviderLookupFailure
 	if !strings.HasPrefix(loc, "/error?error=federation_invite_provider_mismatch&ref=") {
 		t.Errorf("Location: want provider-mismatch error, got %q", loc)
 	}
-	if strings.Contains(loc, "federationName=") {
-		t.Errorf("Location must omit an unavailable provider name, got %q", loc)
+	if strings.Contains(loc, "federation=") || strings.Contains(loc, "federationName=") {
+		t.Errorf("Location must omit an unavailable provider, got %q", loc)
 	}
 	assertAuditReason(t, h.q, "invite_slug_mismatch")
 }

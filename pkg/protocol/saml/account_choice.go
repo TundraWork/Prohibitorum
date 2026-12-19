@@ -92,6 +92,18 @@ func rawQueryWithout(rawQuery string, names ...string) []string {
 	return kept
 }
 
+// accessDeniedURL is the error page for an account the application's access
+// policy refuses. returnTo is this IdP's address for the request, which the
+// page resolves to the application's name and can run again; "" when there
+// is none. The application's name itself is never put in the link.
+func (i *IdP) accessDeniedURL(r *http.Request, returnTo string, accountID int32) string {
+	u := i.baseURL() + "/error?reason=app_access_denied"
+	if returnTo != "" {
+		u += "&return_to=" + url.QueryEscape(returnTo)
+	}
+	return i.withAccountRef(r, u, accountID)
+}
+
 // withAccountRef adds the `u` of accountID to a console page address when the
 // browser holds more than one account, so the page acts as that account
 // rather than the default one.

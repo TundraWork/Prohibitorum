@@ -524,7 +524,7 @@ func TestFederationFlowUpstreamRateLimitNamesProvider(t *testing.T) {
 	flow, _ := h.beginLogin(t)
 	h.adapter.prepareErr = federation.NewRateLimitedFailure(17 * time.Second)
 	prepare := h.request(t, http.MethodPost, "/api/prohibitorum/auth/federation/-/flows/"+flow+"/prepare", `{"identity":"`+localUserID+`"}`)
-	if details := decode(t, prepare); len(details) != 1 || details["federationName"] != "VRChat" {
+	if details := decode(t, prepare); len(details) != 2 || details["federation"] != "vrchat" || details["federationName"] != "VRChat" {
 		t.Fatalf("prepare details = %#v", details)
 	}
 
@@ -534,7 +534,7 @@ func TestFederationFlowUpstreamRateLimitNamesProvider(t *testing.T) {
 	}
 	h.adapter.verifyErr = federation.NewRateLimitedFailure(17 * time.Second)
 	verify := h.request(t, http.MethodPost, "/api/prohibitorum/auth/federation/-/flows/"+flow+"/verify", `{}`)
-	if details := decode(t, verify); len(details) != 1 || details["federationName"] != "VRChat" {
+	if details := decode(t, verify); len(details) != 2 || details["federation"] != "vrchat" || details["federationName"] != "VRChat" {
 		t.Fatalf("verify details = %#v", details)
 	}
 }
@@ -559,7 +559,7 @@ func TestFederationFlowIdentityConflictIsGeneric(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&public); err != nil {
 		t.Fatal(err)
 	}
-	if public.Code != "federation_identity_conflict" || len(public.Details) != 1 || public.Details["federationName"] != "VRChat" {
+	if public.Code != "federation_identity_conflict" || len(public.Details) != 2 || public.Details["federation"] != "vrchat" || public.Details["federationName"] != "VRChat" {
 		t.Fatalf("public conflict = %+v", public)
 	}
 }

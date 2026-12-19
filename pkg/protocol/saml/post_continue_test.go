@@ -2,9 +2,9 @@ package saml
 
 import (
 	"context"
-	"fmt"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"html"
 	"net/http"
 	"net/http/httptest"

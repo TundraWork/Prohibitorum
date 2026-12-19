@@ -36,11 +36,23 @@ async function open(path: string, signedIn = true) {
 }
 
 describe("the error landing page", () => {
-  it("names the application an account may not use", async () => {
-    await open("/error?reason=app_access_denied&app=Wiki");
+  it("names the application an account may not use from the address it started from", async () => {
+    fakeApi({
+      ...publicApi(testSession),
+      "GET /api/prohibitorum/forward-auth/login-context": () =>
+        Response.json({ application: { label: "Wiki" } }),
+    });
+    renderApp(
+      `/error?reason=app_access_denied&return_to=${encodeURIComponent("/saml/sso?SAMLRequest=abc")}`,
+      queryClient,
+    );
     expect(
-      screen.getByRole("heading", { name: "You don't have access to Wiki" }),
-    ).toHaveFocus();
+      await screen.findByRole("heading", {
+        name: "You don't have access to Wiki",
+      }),
+    ).toBeVisible();
+    const strip = document.querySelector('[data-slot="stage-strip"]');
+    expect(strip).toHaveTextContent("You're signing in to");
     expect(
       screen.getByText(
         "An administrator has not granted your account access to this app.",
@@ -48,18 +60,18 @@ describe("the error landing page", () => {
     ).toBeVisible();
   });
 
-  it("draws the application strip only when the link names an app", async () => {
-    await open("/error?reason=app_access_denied&app=Wiki");
-    const strip = document.querySelector('[data-slot="stage-strip"]');
-    expect(strip).toHaveTextContent("You're signing in to");
-    expect(strip).toHaveTextContent("Wiki");
-  });
-
-  it("draws no strip for an ordinary failure even when the link names an app", async () => {
-    await open("/error?error=server_error&app=Wiki");
-    const strip = document.querySelector('[data-slot="stage-strip"]');
-    expect(strip).not.toHaveTextContent("You're signing in to");
-    expect(strip).not.toHaveTextContent("Wiki");
+  // Anyone can write a link: a name in it is never shown, in the title or
+  // the strip, whatever the failure.
+  it.each([
+    "/error?reason=app_access_denied&app=Payroll.%20Call%20%2B1-555-0100",
+    "/error?error=server_error&app=Payroll.%20Call%20%2B1-555-0100",
+  ])("shows no application name written into the link %s", async (path) => {
+    await open(path);
+    expect(
+      screen.getByRole("heading", { name: "Unable to continue" }),
+    ).toHaveFocus();
+    expect(screen.queryByText(/Payroll|555-0100/)).not.toBeInTheDocument();
+    expect(screen.queryByText("You're signing in to")).not.toBeInTheDocument();
   });
 
   it("draws no strip for a failure that names no app", async () => {
@@ -77,14 +89,24 @@ describe("the error landing page", () => {
     ).toBeVisible();
   });
 
-  it("names the provider only when the link does", async () => {
-    await open("/error?error=upstream_error&federationName=GitLab");
-    expect(screen.getByText("GitLab refused this sign-in.")).toBeVisible();
+  it("names the provider the link names by slug, as the server knows it", async () => {
+    fakeApi({
+      ...publicApi(testSession),
+      "GET /api/prohibitorum/auth/federation": () =>
+        Response.json([
+          { slug: "gitlab", displayName: "GitLab", protocol: "oidc" },
+        ]),
+    });
+    renderApp("/error?error=upstream_error&federation=gitlab", queryClient);
+    expect(
+      await screen.findByText("GitLab refused this sign-in."),
+    ).toBeVisible();
   });
 
   it.each([
     "/error?error=upstream_error",
-    "/error?error=upstream_error&federationName=",
+    "/error?error=upstream_error&federationName=Call%20%2B1-555-0100",
+    "/error?error=upstream_error&federation=unknown-provider",
     "/error?error=made_up_code",
     "/error",
   ])("falls back to a plain sentence for %s", async (path) => {
@@ -194,7 +216,7 @@ describe("the error landing page", () => {
   it("offers a denied user a retry once access may have been granted", async () => {
     const user = userEvent.setup();
     await open(
-      `/error?reason=app_access_denied&app=Wiki&return_to=${encodeURIComponent("/oauth/authorize?client_id=wiki")}`,
+      `/error?reason=app_access_denied&return_to=${encodeURIComponent("/oauth/authorize?client_id=wiki")}`,
     );
     expect(
       screen.getByText(
@@ -209,10 +231,23 @@ describe("the error landing page", () => {
     );
   });
 
+  it.each([
+    "/saml/sso?SAMLRequest=abc",
+    "/saml/sso?post=key",
+    "/saml/sso/init?sp=https%3A%2F%2Fsp.example",
+  ])("re-runs the SAML request %s a denial carried", async (target) => {
+    const user = userEvent.setup();
+    await open(
+      `/error?reason=app_access_denied&return_to=${encodeURIComponent(target)}`,
+    );
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await vi.waitFor(() => expect(loadDocument).toHaveBeenCalledWith(target));
+  });
+
   it("re-runs the require-identity entry a denial carried", async () => {
     const user = userEvent.setup();
     await open(
-      `/error?reason=app_access_denied&app=Wiki&return_to=${encodeURIComponent("/api/prohibitorum/require-identity?client_id=wiki")}`,
+      `/error?reason=app_access_denied&return_to=${encodeURIComponent("/api/prohibitorum/require-identity?client_id=wiki")}`,
     );
     await user.click(screen.getByRole("button", { name: "Try again" }));
     await vi.waitFor(() =>
@@ -229,7 +264,7 @@ describe("the error landing page", () => {
     "/oauth/authorize%2509//evil.example",
   ])("does not turn a denial with %s into a retry", async (target) => {
     await open(
-      `/error?reason=app_access_denied&app=Wiki&return_to=${encodeURIComponent(target)}`,
+      `/error?reason=app_access_denied&return_to=${encodeURIComponent(target)}`,
     );
     expect(
       screen.queryByRole("button", { name: "Try again" }),
@@ -241,7 +276,7 @@ describe("the error landing page", () => {
 
   it("does not offer a denied user a retry for another page on this site", async () => {
     await open(
-      `/error?reason=app_access_denied&app=Wiki&return_to=${encodeURIComponent("/security")}`,
+      `/error?reason=app_access_denied&return_to=${encodeURIComponent("/security")}`,
     );
     expect(
       screen.queryByRole("button", { name: "Try again" }),

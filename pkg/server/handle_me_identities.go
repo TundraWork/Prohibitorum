@@ -361,7 +361,7 @@ func (s *Server) handleMeIdentitiesLinkCallbackHTTP(w http.ResponseWriter, r *ht
 		// embed it in the audit row. The /error redirect names the provider
 		// when it is enabled, and its ref goes on the audit row so the two
 		// correlate.
-		named := authn.WithFederationName(authn.ErrUpstreamError(upstreamErr, upstreamDesc), s.enabledFederationName(r.Context(), chi.URLParam(r, "slug")))
+		named := authn.WithFederation(authn.ErrUpstreamError(upstreamErr, upstreamDesc), chi.URLParam(r, "slug"), s.enabledFederationName(r.Context(), chi.URLParam(r, "slug")))
 		ref := redirectAuthErrToError(w, r, named)
 		acct := sess.Account.ID
 		s.recordUpstreamError(r, &acct, upstreamErr, upstreamDesc, ref)

@@ -59,4 +59,3 @@ func TestNewHTTPServer_BoundsRequests(t *testing.T) {
 		t.Fatalf("MaxHeaderBytes = %d, want %d", srv.MaxHeaderBytes, maxHeaderBytes)
 	}
 }
-
