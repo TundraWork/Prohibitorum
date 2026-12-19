@@ -516,6 +516,10 @@ func diagnosticIdentity(identity federationcore.VerifiedIdentity, config Config,
 	result.DisplayName = DiagnosticField{Value: text(identity.DisplayName), Source: source, Claim: displayClaim}
 	result.Email = DiagnosticField{Value: text(email), Source: source, Claim: emailClaim}
 	result.EmailVerified = DiagnosticField{Value: identity.EmailVerified, Source: source, Claim: "email_verified"}
+	if emailClaim != standardEmailClaim {
+		// email_verified does not speak for another claim's address.
+		result.EmailVerified = DiagnosticField{Value: false, Source: "configuration"}
+	}
 	result.Picture = DiagnosticField{Value: text(identity.AvatarURL), Source: source, Claim: pictureClaim}
 	if identity.AvatarURL == "" && resolvedAvatar != "" {
 		result.Picture = DiagnosticField{Value: resolvedAvatar, Source: "userinfo", Claim: pictureClaim}
