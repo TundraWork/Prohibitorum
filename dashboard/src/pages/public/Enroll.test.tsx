@@ -338,14 +338,17 @@ describe("enrollment", () => {
       screen.getByRole("button", { name: "Continue with GitLab" }),
     );
     await waitFor(() => expect(loadDocument).toHaveBeenCalledWith(upstream));
-    expect(api.sent("POST", startPath).map((request) => request.body)).toEqual(
-      [{ provider: "gitlab" }],
-    );
+    expect(api.sent("POST", startPath).map((request) => request.body)).toEqual([
+      { provider: "gitlab" },
+    ]);
   });
 
   it("lets go of the provider button when the sign-in does not start", async () => {
     const api = enrollApi(
-      preview({ providers: [gitlab, github], expectedUpstreamIdpSlug: "gitlab" }),
+      preview({
+        providers: [gitlab, github],
+        expectedUpstreamIdpSlug: "gitlab",
+      }),
     );
     api.routes[`POST ${startPath}`] = () => apiError("invite_required", 403);
     const user = userEvent.setup();
