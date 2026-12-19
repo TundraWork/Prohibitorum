@@ -1198,7 +1198,6 @@ function sudoMethods(config: MockConfig): {
 function pairing(code: string, config: MockConfig): DevicePairing {
   const expiresIn = clampPairingExpiry(config.pairing.expiresInSeconds);
   return {
-    pairingId: `mock-pairing-${code}`,
     displayCode: code,
     initiatorUa: userAgents.chromeWindows,
     initiatorIp: config.pairing.sameNetwork ? currentSessionIp : "198.51.100.7",
@@ -1210,11 +1209,13 @@ function pairing(code: string, config: MockConfig): DevicePairing {
 
 /**
  * The pairing `/pair` started, as the mock remembers it between the page's
- * reads: its id and code, when it runs out, and how many times its status has
- * been read. Starting a pairing replaces it, and completing one clears it.
+ * reads: its code, when it runs out, and how many times its status has been
+ * read. It stands in for the server's pairing cookie, which names the one
+ * pairing this browser started: starting a pairing replaces it, and
+ * completing one clears it.
  */
 let startedPairing:
-  | { id: string; code: string; expiresAt: number; reads: number }
+  | { code: string; expiresAt: number; reads: number }
   | undefined;
 let pairingsStarted = 0;
 
@@ -1233,30 +1234,24 @@ function startPairing(config: MockConfig): MockReply {
     config.publicFlows.pairing.expiresInSeconds,
   );
   const expiresAt = Date.now() + expiresIn * 1000;
-  startedPairing = {
-    id: `mock-new-device-${pairingsStarted}`,
-    code,
-    expiresAt,
-    reads: 0,
-  };
+  startedPairing = { code, expiresAt, reads: 0 };
   return json({
-    pairingId: startedPairing.id,
     code,
     displayCode: `${code.slice(0, 4)}-${code.slice(4)}`,
     expiresAt: new Date(expiresAt).toISOString(),
   });
 }
 
-/** The started pairing `id` names, while it is still good. */
-function livePairing(id: string | null | undefined) {
-  if (startedPairing === undefined || startedPairing.id !== id) return;
+/** The pairing this browser started, while it is still good. */
+function livePairing() {
+  if (startedPairing === undefined) return;
   if (Date.now() >= startedPairing.expiresAt) return;
   return startedPairing;
 }
 
 /** Pending until the configured read, then approved; anything else has expired. */
-function pairingStatus(request: MockRequest, config: MockConfig): MockReply {
-  const live = livePairing(new URL(request.url).searchParams.get("id"));
+function pairingStatus(config: MockConfig): MockReply {
+  const live = livePairing();
   if (live === undefined) return json({ status: "expired" });
   live.reads += 1;
   const after = clampCount(config.publicFlows.pairing.approveAfterPolls);
@@ -1267,7 +1262,7 @@ function pairingStatus(request: MockRequest, config: MockConfig): MockReply {
 }
 
 function completePairing(request: MockRequest, config: MockConfig): MockReply {
-  const live = livePairing(stringField(request.body, "pairingId"));
+  const live = livePairing();
   if (live === undefined) {
     return { kind: "error", status: 410, code: "pairing_expired" };
   }
@@ -2636,7 +2631,7 @@ function readReply(
     case "/api/prohibitorum/auth/federation/-/flows/{flow}":
       return json(federationFlow(config, new URL(request.url).origin));
     case "/api/prohibitorum/auth/devices/pair/status":
-      return pairingStatus(request, config);
+      return pairingStatus(config);
     case "/api/prohibitorum/me/devices/pair/lookup": {
       const code = new URL(request.url).searchParams.get("code") ?? "";
       return guarded(config, () => json(pairing(code, config)));

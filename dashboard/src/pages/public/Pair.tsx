@@ -163,7 +163,7 @@ function PairingStep({
   rememberRef.current = remember;
   const outOfTime = secondsLeft === 0;
   const status = useQuery({
-    ...pairingStatusQueryOptions(pairing?.pairingId ?? ""),
+    ...pairingStatusQueryOptions(pairing?.code ?? ""),
     enabled: pairing !== undefined && !claimed && !gone && !outOfTime,
   });
   const complete = useMutation(
@@ -177,10 +177,9 @@ function PairingStep({
     (browserAccounts === undefined ||
       browserAccounts.accounts.length >= browserAccounts.limit);
 
-  const finish = async (pairingId: string) => {
+  const finish = async () => {
     try {
       const result = await complete.mutateAsync({
-        pairingId,
         remember: rememberRef.current,
       });
       if (result.outcome === "expired") {
@@ -211,7 +210,7 @@ function PairingStep({
   useEffect(() => {
     if (!approved || claimed || !pairing) return;
     setClaimed(true);
-    void finish(pairing.pairingId);
+    void finish();
   });
 
   // Drawn once each, when the pairing reaches the state; the countdown in the
@@ -237,7 +236,7 @@ function PairingStep({
   } else if (approved && complete.isError && !limited) {
     actions = (
       <Button
-        onClick={() => pairing && void finish(pairing.pairingId)}
+        onClick={() => pairing && void finish()}
         size="lg"
         className="w-full"
       >

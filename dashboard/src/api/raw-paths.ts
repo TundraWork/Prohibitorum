@@ -221,7 +221,6 @@ export interface RecoveryCodesResult {
 }
 
 export interface DevicePairing {
-  pairingId: string;
   displayCode: string;
   initiatorUa: string;
   initiatorIp: string;
@@ -230,9 +229,12 @@ export interface DevicePairing {
   alreadyBound: boolean;
 }
 
-/** `POST /auth/devices/pair/begin`: the code a new device shows while it waits. */
+/**
+ * `POST /auth/devices/pair/begin`: the code a new device shows while it waits.
+ * The response also sets an HttpOnly cookie that only this browser holds;
+ * status and complete identify the pairing by it.
+ */
 export interface PairingStart {
-  pairingId: string;
   /** The raw 8-character code, which the approval link carries. */
   code: string;
   /** The code as the reader sees it, `XXXX-XXXX`. */
@@ -902,7 +904,7 @@ export interface RawPaths {
   "/api/prohibitorum/auth/devices/pair/status": {
     get: {
       parameters: {
-        query: { id: string };
+        query?: never;
         header?: never;
         path?: never;
         cookie?: never;
@@ -923,7 +925,7 @@ export interface RawPaths {
       };
       requestBody: {
         content: {
-          "application/json": { pairingId: string; remember?: boolean };
+          "application/json": { remember?: boolean };
         };
       };
       responses: {

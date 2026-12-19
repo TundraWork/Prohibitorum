@@ -119,6 +119,10 @@ type Server struct {
 	// disabled re-check in /auth/{totp,recovery-code}/verify (Bundle 1 /
 	// Fix 4). Nil in production — falls back to s.queries.
 	accountLookup accountLookupQueries
+	// sessionRowLookup lets tests inject a fake for the session-row read
+	// that pairing approval makes. Nil in production — falls back to
+	// s.queries.
+	sessionRowLookup sessionRowQueries
 	// listFedOverride lets tests inject a fake for
 	// handleListFederationProvidersHTTP without standing up *db.Queries. Nil
 	// in production — falls back to s.queries.
@@ -238,6 +242,18 @@ type Server struct {
 // accountLookup nil and handlers fall back to s.queries.
 type accountLookupQueries interface {
 	GetAccountByID(ctx context.Context, id int32) (db.Account, error)
+}
+
+// sessionRowQueries reads a session's persisted row (amr, upstream IdP).
+type sessionRowQueries interface {
+	GetSession(ctx context.Context, id string) (db.Session, error)
+}
+
+func (s *Server) sessionRowQ() sessionRowQueries {
+	if s.sessionRowLookup != nil {
+		return s.sessionRowLookup
+	}
+	return s.queries
 }
 
 func newFederationRegistry(oidcAdapter, steamAdapter, vrchatAdapter federation.Adapter) (*federation.Registry, error) {

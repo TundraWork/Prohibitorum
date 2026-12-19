@@ -275,11 +275,13 @@ export const pairingPollMs = 2500;
 /**
  * Where a pairing this device started stands, read every 2.5 seconds while it
  * is still waiting for the other device and not after. A failed read is not
- * reported: the next one is on its way, and the page keeps waiting.
+ * reported: the next one is on its way, and the page keeps waiting. The server
+ * finds the pairing from the cookie it set on this browser at the start;
+ * `code` only keeps each pairing's reads apart in the cache.
  */
-export function pairingStatusQueryOptions(id: string) {
+export function pairingStatusQueryOptions(code: string) {
   return queryOptions({
-    queryKey: ["public", "pairing-status", id],
+    queryKey: ["public", "pairing-status", code],
     staleTime: 0,
     refetchOnWindowFocus: false,
     meta: { quiet: true },
@@ -289,10 +291,7 @@ export function pairingStatusQueryOptions(id: string) {
         : false,
     queryFn: ({ signal }): Promise<PairingStatus> =>
       requireJsonData(
-        client.GET("/api/prohibitorum/auth/devices/pair/status", {
-          params: { query: { id } },
-          signal,
-        }),
+        client.GET("/api/prohibitorum/auth/devices/pair/status", { signal }),
       ),
   });
 }

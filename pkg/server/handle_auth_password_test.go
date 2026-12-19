@@ -311,13 +311,23 @@ func (f *fakeAuthQueries) InsertCredentialEvent(_ context.Context, arg db.Insert
 
 func (f *fakeAuthQueries) InsertSession(_ context.Context, arg db.InsertSessionParams) (db.Session, error) {
 	row := db.Session{
-		ID:        arg.ID,
-		AccountID: arg.AccountID,
-		AuthTime:  arg.AuthTime,
-		Amr:       arg.Amr,
+		ID:            arg.ID,
+		AccountID:     arg.AccountID,
+		AuthTime:      arg.AuthTime,
+		Amr:           arg.Amr,
+		UpstreamIdpID: arg.UpstreamIdpID,
 	}
 	f.sessions = append(f.sessions, row)
 	return row, nil
+}
+
+func (f *fakeAuthQueries) GetSession(_ context.Context, id string) (db.Session, error) {
+	for _, row := range f.sessions {
+		if row.ID == id {
+			return row, nil
+		}
+	}
+	return db.Session{}, pgx.ErrNoRows
 }
 
 func (f *fakeAuthQueries) RevokeSession(_ context.Context, id string) error {

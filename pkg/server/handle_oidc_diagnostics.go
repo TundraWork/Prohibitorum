@@ -42,8 +42,8 @@ func diagnosticActor(r *http.Request) (federationoidc.DiagnosticActor, error) {
 	}
 	return federationoidc.DiagnosticActor{AccountID: session.Account.ID, SessionID: session.Data.SessionID}, nil
 }
-func diagnosticBrowser(r *http.Request) string {
-	if cookie, err := r.Cookie(oidcTestCookieName); err == nil {
+func (s *Server) diagnosticBrowser(r *http.Request) string {
+	if cookie, err := r.Cookie(sessstore.CookieNameFor(s.config, oidcTestCookieName)); err == nil {
 		return cookie.Value
 	}
 	return ""
@@ -131,7 +131,7 @@ func (s *Server) handleOIDCTestStartHTTP(w http.ResponseWriter, r *http.Request)
 		writeAuthErr(w, err)
 		return
 	}
-	browser := diagnosticBrowser(r)
+	browser := s.diagnosticBrowser(r)
 	if !federationoidc.ValidDiagnosticID(browser) {
 		var raw [32]byte
 		if _, err := rand.Read(raw[:]); err != nil {
@@ -146,7 +146,7 @@ func (s *Server) handleOIDCTestStartHTTP(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	cookie := sessstore.FedStateCookie(s.config, r, browser)
-	cookie.Name = oidcTestCookieName
+	cookie.Name = sessstore.CookieNameFor(s.config, oidcTestCookieName)
 	cookie.MaxAge = int(federationoidc.DiagnosticTTL.Seconds())
 	http.SetCookie(w, cookie)
 	writeJSON(w, result)
@@ -188,7 +188,7 @@ func (s *Server) handleOIDCTestCallbackHTTP(w http.ResponseWriter, r *http.Reque
 	// body; the diagnostics result may quote it to the administrator. The
 	// access token goes to the connection test only (held in its own bounded
 	// record until Complete); it is never echoed back.
-	if err := s.oidcDiagnostics().Callback(r.Context(), id, slug, diagnosticBrowser(r), q.Get("code"), q.Get("error"), q.Get("error_description"), q.Get("iss"), q.Get("id_token"), q.Get("access_token"), weberr.RequestIDFromContext(r.Context())); err != nil {
+	if err := s.oidcDiagnostics().Callback(r.Context(), id, slug, s.diagnosticBrowser(r), q.Get("code"), q.Get("error"), q.Get("error_description"), q.Get("iss"), q.Get("id_token"), q.Get("access_token"), weberr.RequestIDFromContext(r.Context())); err != nil {
 		writeDiagnosticError(w, err)
 		return
 	}
@@ -201,7 +201,7 @@ func (s *Server) handleOIDCTestGetHTTP(w http.ResponseWriter, r *http.Request) {
 		writeAuthErr(w, err)
 		return
 	}
-	result, err := s.oidcDiagnostics().Get(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "slug"), diagnosticBrowser(r), actor)
+	result, err := s.oidcDiagnostics().Get(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "slug"), s.diagnosticBrowser(r), actor)
 	if err != nil {
 		writeDiagnosticError(w, err)
 		return
@@ -242,7 +242,7 @@ func (s *Server) handleOIDCTestCompleteHTTP(w http.ResponseWriter, r *http.Reque
 		writeAuthErr(w, err)
 		return
 	}
-	result, err := s.oidcDiagnostics().Complete(r.Context(), chi.URLParam(r, "id"), provider, diagnosticBrowser(r), actor, weberr.RequestIDFromContext(r.Context()))
+	result, err := s.oidcDiagnostics().Complete(r.Context(), chi.URLParam(r, "id"), provider, s.diagnosticBrowser(r), actor, weberr.RequestIDFromContext(r.Context()))
 	if err != nil {
 		writeDiagnosticError(w, err)
 		return

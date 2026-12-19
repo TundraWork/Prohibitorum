@@ -146,7 +146,7 @@ func oidcDiagnosticRoundTrip(t *testing.T, responseType string) {
 		t.Fatal(err)
 	}
 	cookies := rec.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Name != oidcTestCookieName || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteLaxMode {
+	if len(cookies) != 1 || cookies[0].Name != "__Host-"+oidcTestCookieName || cookies[0].Path != "/" || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteLaxMode {
 		t.Fatalf("cookies=%+v", cookies)
 	}
 	cookie = cookies[0]

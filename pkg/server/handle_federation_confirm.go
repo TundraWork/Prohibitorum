@@ -52,7 +52,7 @@ func (s *Server) confirmFedQ() confirmFedQueries {
 // GET /api/prohibitorum/auth/federation/-/confirm — grant-scoped (fed-state
 // cookie), no session. Reads the pending identity for the /welcome page.
 func (s *Server) handleFederationConfirmGet(w http.ResponseWriter, r *http.Request) {
-	token, anti := splitConfirmCookie(cookieValue(r, sessstore.FedStateCookieName))
+	token, anti := splitConfirmCookie(cookieValue(r, sessstore.CookieNameFor(s.config, sessstore.FedStateCookieName)))
 	grant, err := s.federationService.PeekConfirmGrant(r.Context(), token, anti)
 	if err != nil {
 		writeAuthErr(w, err)
@@ -89,7 +89,7 @@ func (s *Server) handleFederationConfirmGet(w http.ResponseWriter, r *http.Reque
 // grant, stamp confirmed_at, and issue the durable session. A second POST with
 // the same (now-popped) grant fails closed (federation_state_invalid).
 func (s *Server) handleFederationConfirmPost(w http.ResponseWriter, r *http.Request) {
-	token, anti := splitConfirmCookie(cookieValue(r, sessstore.FedStateCookieName))
+	token, anti := splitConfirmCookie(cookieValue(r, sessstore.CookieNameFor(s.config, sessstore.FedStateCookieName)))
 	// Checked on a peek so a full browser keeps the grant: once an account
 	// is signed out here, the same confirmation can go through.
 	pending, err := s.federationService.PeekConfirmGrant(r.Context(), token, anti)
@@ -160,7 +160,7 @@ func (s *Server) handleFederationConfirmPost(w http.ResponseWriter, r *http.Requ
 // POST /api/prohibitorum/auth/federation/-/confirm/decline — NO: invalidate the
 // grant (best-effort single-use consume) and clear the cookie. No session.
 func (s *Server) handleFederationConfirmDecline(w http.ResponseWriter, r *http.Request) {
-	token, anti := splitConfirmCookie(cookieValue(r, sessstore.FedStateCookieName))
+	token, anti := splitConfirmCookie(cookieValue(r, sessstore.CookieNameFor(s.config, sessstore.FedStateCookieName)))
 	grant, _ := s.federationService.PopConfirmGrant(r.Context(), token, anti) // best-effort consume
 	http.SetCookie(w, sessstore.ClearedFedStateCookie(s.config, r))
 	// Emit the decline audit even on an invalid/missing grant (best-effort).

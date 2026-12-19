@@ -2363,9 +2363,9 @@ describe("mocked pairing of a new device", () => {
     return bodyOf(call("POST", begin, current)) as PairingStart;
   }
 
-  function statusOf(id: string, current: MockConfig): PairingStatus {
+  function statusOf(current: MockConfig): PairingStatus {
     return bodyOf(
-      read(status, current, `http://localhost${status}?id=${id}`),
+      read(status, current, `http://localhost${status}`),
     ) as PairingStatus;
   }
 
@@ -2387,43 +2387,45 @@ describe("mocked pairing of a new device", () => {
       draft.session.signedIn = false;
       draft.publicFlows.pairing.approveAfterPolls = 2;
     });
-    const { pairingId } = start(current);
-    expect(call("POST", complete, current, { pairingId })).toMatchObject({
+    start(current);
+    expect(call("POST", complete, current, {})).toMatchObject({
       code: "pairing_not_approved",
     });
-    expect(statusOf(pairingId, current).status).toBe("pending");
-    expect(statusOf(pairingId, current).status).toBe("approved");
+    expect(statusOf(current).status).toBe("pending");
+    expect(statusOf(current).status).toBe("approved");
 
     const reply = buildMockReply(
       {
         method: "POST",
         schemaPath: complete,
         url: `http://localhost${complete}?return_to=%2Fapps`,
-        body: { pairingId },
+        body: { remember: true },
       },
       current,
     );
     expect(bodyOf(reply)).toMatchObject({ redirect: "/apps" });
     expect(applied(reply, current).session.signedIn).toBe(true);
     // Used up: it reads as expired, and cannot be completed twice.
-    expect(statusOf(pairingId, current).status).toBe("expired");
-    expect(call("POST", complete, current, { pairingId })).toMatchObject({
+    expect(statusOf(current).status).toBe("expired");
+    expect(call("POST", complete, current, {})).toMatchObject({
       code: "pairing_expired",
     });
   });
 
-  it("never approves at 0, and answers an older pairing as expired", () => {
+  it("never approves at 0, and a new pairing replaces the one before", () => {
     const current = config((draft) => {
       draft.writes = true;
       draft.publicFlows.pairing.approveAfterPolls = 0;
     });
     const first = start(current);
     for (let read = 0; read < 12; read += 1) {
-      expect(statusOf(first.pairingId, current).status).toBe("pending");
+      expect(statusOf(current).status).toBe("pending");
     }
     const second = start(current);
-    expect(statusOf(first.pairingId, current).status).toBe("expired");
-    expect(statusOf(second.pairingId, current).status).toBe("pending");
+    expect(statusOf(current)).toMatchObject({
+      status: "pending",
+      expiresAt: second.expiresAt,
+    });
     expect(second.code).not.toBe(first.code);
   });
 

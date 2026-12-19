@@ -48,10 +48,7 @@ func PersistentCookieName(cfg *configx.Config) string {
 // TempCookieName is the deployment-appropriate name of the cookie for
 // accounts not remembered.
 func TempCookieName(cfg *configx.Config) string {
-	if secureCookies(cfg) {
-		return "__Host-" + TempSessionCookieName
-	}
-	return TempSessionCookieName
+	return CookieNameFor(cfg, TempSessionCookieName)
 }
 
 func validCookieToken(tok string) bool {
