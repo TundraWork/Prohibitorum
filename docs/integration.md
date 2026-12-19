@@ -645,7 +645,7 @@ Modes:
 
 | `mode`            | Behavior on first-seen `(iss, sub)`                              |
 |---|---|
-| `auto_provision`  | Create a local account from upstream claims, gated by `require_verified_email`, `allowed_domains`, and a username-collision check |
+| `auto_provision`  | Create a local account from upstream claims, gated by `require_verified_email`, `allowed_domains`, and a username-collision check. `allowed_domains` admits only addresses the upstream marks as verified, whatever `require_verified_email` says. |
 | `link_only`       | Reject with `403 link_required` — the user must link from a session they already hold |
 | `invite_only`     | Reject `/auth/federation/{slug}/login` directly. Accept the user only when they arrive bearing an admin-minted invite token via `/enrollments/{token}/start-federation`. See "Invite redemption". |
 
@@ -657,7 +657,7 @@ Some upstreams (GitHub OAuth Apps, most plain OAuth 2.0 servers) return no `id_t
 - The upstream subject is read from the `subjectClaim` provider config field (default `sub`). GitHub, whose userinfo carries a numeric `id` instead of a `sub`, works with `"subjectClaim": "id"` — integer values are converted to their exact decimal text.
 - `usernameClaim`, `displayNameClaim`, `emailClaim` and `pictureClaim` apply as usual. The avatar is taken directly from the userinfo response, not deferred.
 - No ID token means no upstream signature/nonce/audience binding for this login. What remains is PKCE S256, single-use state, and mix-up-resistance checks — the guarantee of a correctly implemented plain OAuth 2.0 client.
-- If the provider requires verified email (`requireVerifiedEmail=true`) and the upstream does not supply `email_verified`, the upstream's address counts as unverified and sign-in is rejected with `email_not_verified`. Providers like GitHub therefore need `requireVerifiedEmail=false` (or an adapter that always provides `email_verified`).
+- If the provider requires verified email (`requireVerifiedEmail=true`) and the upstream does not supply `email_verified`, the upstream's address counts as unverified and sign-in is rejected with `email_not_verified`. Providers like GitHub therefore need `requireVerifiedEmail=false` (or an adapter that always provides `email_verified`), and cannot use `allowedDomains` for `auto_provision`, since a domain list admits only verified addresses.
 - GitHub discovery at `https://github.com/login/oauth` publishes no `userinfo_endpoint` and its `claims_supported` lists neither username nor email: a GitHub provider additionally needs the manual `endpoints.userinfo` override pointing at `https://api.github.com/user` to be usable.
 
 ### Avatar fetch authentication

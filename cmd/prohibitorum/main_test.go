@@ -134,3 +134,69 @@ func findSubcommand(t *testing.T, root *cobra.Command, path ...string) *cobra.Co
 	}
 	return cmd
 }
+
+// TestUpstreamUpdateKeepsUnnamedSettings covers PHB-213: `upstream-idp
+// update` changes only the flags it is given, so leaving out
+// --require-verified-email no longer turns a hardened provider's check off.
+func TestUpstreamUpdateKeepsUnnamedSettings(t *testing.T) {
+	t.Parallel()
+
+	jwks := "https://issuer.example/keys"
+	stored, err := json.Marshal(federationoidc.Config{
+		ConfigurationMode: "discovery", TokenAuthMethod: "client_secret_post", PKCEMethod: "S256",
+		IssuerURL: "https://issuer.example", ClientID: "old-client",
+		Scopes: []string{"openid", "email"}, AllowedDomains: []string{"corp.example"},
+		UsernameClaim: "preferred_username", DisplayNameClaim: "name", EmailClaim: "email",
+		PictureClaim: "picture", SubjectClaim: "sub", RequireVerifiedEmail: true,
+		Endpoints: federationoidc.Endpoints{JWKS: &jwks},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := func(flag string) bool { return flag == "client-id" }
+	raw, err := mergeUpstreamCLIConfig("oidc", stored, changed, upstreamUpdateFlags{ClientID: "new-client"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got federationoidc.Config
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ClientID != "new-client" || !got.RequireVerifiedEmail || got.TokenAuthMethod != "client_secret_post" ||
+		!reflect.DeepEqual(got.AllowedDomains, []string{"corp.example"}) || got.Endpoints.JWKS == nil || *got.Endpoints.JWKS != jwks {
+		t.Fatalf("merged config = %+v", got)
+	}
+
+	changed = func(flag string) bool { return flag == "require-verified-email" }
+	raw, err = mergeUpstreamCLIConfig("oidc", stored, changed, upstreamUpdateFlags{RequireVerifiedEmail: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.RequireVerifiedEmail || got.ClientID != "old-client" {
+		t.Fatalf("explicit change not applied alone: %+v", got)
+	}
+
+	if _, err := mergeUpstreamCLIConfig("steam", json.RawMessage(`{}`), func(flag string) bool { return flag == "email-claim" }, upstreamUpdateFlags{}); err == nil {
+		t.Fatal("steam accepted an OIDC config flag")
+	}
+	if raw, err := mergeUpstreamCLIConfig("vrchat", json.RawMessage(`{"x":1}`), func(string) bool { return false }, upstreamUpdateFlags{}); err != nil || string(raw) != `{"x":1}` {
+		t.Fatalf("config of a protocol without config flags changed: %s %v", raw, err)
+	}
+}
+
+// TestUpstreamCreateRequiresVerifiedEmailByDefault covers PHB-213.
+func TestUpstreamCreateRequiresVerifiedEmailByDefault(t *testing.T) {
+	t.Parallel()
+
+	root := &cobra.Command{Use: "prohibitorum"}
+	addUpstreamIDPCommands(root)
+	for _, verb := range []string{"create", "update"} {
+		flag := findSubcommand(t, root, "upstream-idp", verb).Flags().Lookup("require-verified-email")
+		if flag == nil || flag.DefValue != "true" {
+			t.Fatalf("upstream-idp %s --require-verified-email default = %v", verb, flag)
+		}
+	}
+}

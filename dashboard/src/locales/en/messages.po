@@ -6341,7 +6341,7 @@ msgstr "Only accounts in the selected user groups can use this application. Unti
 #. js-lingui-explicit-id
 #: src/pages/admin/identity-providers/ProviderClaimsSection.tsx
 msgid "admin.federation.claims.domains.hint"
-msgstr "Only email addresses on these domains are accepted. Leave empty to accept all domains."
+msgstr "Only verified email addresses on these domains are accepted. Leave empty to accept all domains."
 
 #. js-lingui-explicit-id
 #: src/pages/admin/identity-providers/provider-options.ts

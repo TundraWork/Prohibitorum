@@ -370,7 +370,9 @@ func applyAutoProvision(
 		if requireLocalUsername && username == "" {
 			return ResolveOutcome{}, ErrLocalUsernameRequired
 		}
-		if idp.RequireVerifiedEmail && !identity.EmailVerified {
+		// A domain list admits addresses the upstream has verified: an
+		// unverified address is whatever the person typed there.
+		if (idp.RequireVerifiedEmail || len(idp.AllowedDomains) > 0) && !identity.EmailVerified {
 			emitFail(ctx, w, idp, identity, "email_not_verified", nil)
 			return ResolveOutcome{}, authn.ErrEmailNotVerified()
 		}
@@ -931,7 +933,22 @@ func syncClaims(
 	// one); an unverified upstream email only lands on the identity row
 	// below. Nothing ever removes or downgrades existing addresses, so a
 	// Steam login without an email claim no longer clears anything.
-	if email != "" && identity.EmailVerified {
+	//
+	// The provider vouches only for addresses on its allowed domains: an
+	// existing identity still signs in when its address drifts outside them,
+	// but that address is not taken as verified.
+	switch {
+	case email == "" || !identity.EmailVerified:
+	case len(idp.AllowedDomains) > 0 && !domainAllowed(email, idp.AllowedDomains):
+		audit.RecordOrLog(ctx, w, audit.Record{
+			AccountID: &stored.AccountID,
+			Factor:    audit.FactorEmail,
+			Event:     audit.EventFail,
+			Detail: map[string]any{
+				"address": email, "reason": "domain_not_allowed", "idp_slug": idp.Slug,
+			},
+		})
+	default:
 		absorbUpstream(ctx, q, tx, w, idp, identity, stored.AccountID, email)
 	}
 	if err := q.UpdateAccountIdentityVerifiedData(ctx, db.UpdateAccountIdentityVerifiedDataParams{
@@ -1092,7 +1109,7 @@ func (r *Resolver) ResolveIdentity(ctx context.Context, provider Provider, ident
 
 func (r *Resolver) resolveLink(ctx context.Context, provider *resolverProvider, identity *VerifiedIdentity, accountID int32, upstreamData []byte) (ResolveOutcome, error) {
 	email := identityEmail(identity)
-	if provider.RequireVerifiedEmail && identity.EmailVerificationSupported && !identity.EmailVerified {
+	if (provider.RequireVerifiedEmail || len(provider.AllowedDomains) > 0) && identity.EmailVerificationSupported && !identity.EmailVerified {
 		return ResolveOutcome{}, NewFailure(FailureEmailNotVerified, map[string]any{"upstream_iss": identity.Issuer})
 	}
 	if len(provider.AllowedDomains) > 0 && !domainAllowed(email, provider.AllowedDomains) {

@@ -6341,7 +6341,7 @@ msgstr "只有所选用户组中的账号可以使用此应用。选择用户组
 #. js-lingui-explicit-id
 #: src/pages/admin/identity-providers/ProviderClaimsSection.tsx
 msgid "admin.federation.claims.domains.hint"
-msgstr "仅接受这些域名下的邮箱地址。留空则接受所有域名。"
+msgstr "仅接受这些域名下已验证的邮箱地址。留空则接受所有域名。"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/identity-providers/provider-options.ts
