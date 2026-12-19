@@ -3,6 +3,7 @@ package appaccess
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -252,4 +253,27 @@ func ruleWithNodeCount(nodes int) string {
 		`{"op":"all","children":[` + children + `]},` +
 		`{"op":"all","children":[` + children + `]}` +
 		`]}}`
+}
+
+// A rule document is measured before it is decoded: deep nesting and an
+// oversized document are refused in one linear pass, without the per-level
+// re-decode of the condition tree.
+func TestParseAndValidateRule_RefusesShapeBeforeDecode(t *testing.T) {
+	deep := `{"version":1,"condition":` + strings.Repeat(`{"op":"not","child":`, 1500) + `{"fact":"x"}` + strings.Repeat(`}`, 1500) + `}`
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := ParseAndValidateRule([]byte(deep), nil)
+	runtime.ReadMemStats(&after)
+	var ruleErr *RuleError
+	if !errors.As(err, &ruleErr) || ruleErr.Reason != "max_depth_exceeded" {
+		t.Fatalf("deep rule: err = %v, want max_depth_exceeded", err)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 4<<20 {
+		t.Fatalf("allocated %d bytes refusing a deep rule", grew)
+	}
+
+	wide := `{"version":1,"condition":{"op":"any","children":[` + strings.TrimSuffix(strings.Repeat(`{"fact":"`+strings.Repeat("x", 100)+`"},`, 400), ",") + `]}}`
+	if _, err := ParseAndValidateRule([]byte(wide), nil); !errors.As(err, &ruleErr) || ruleErr.Reason != "max_nodes_exceeded" {
+		t.Fatalf("oversized rule: err = %v, want max_nodes_exceeded", err)
+	}
 }
