@@ -10951,7 +10951,8 @@ func checkCreateAccessPolicy(c *client, baseURL string) {
 			case "forward_auth":
 				path = "/api/prohibitorum/forward-auth-apps"
 				body["clientId"] = key
-				body["host"] = key + ".example.test"
+				// A hostname has no underscore; the kind's name does.
+				body["host"] = strings.ReplaceAll(key, "_", "-") + ".example.test"
 			default:
 				path = "/api/prohibitorum/saml-applications"
 				body["allowIdpInitiated"] = true
@@ -11006,7 +11007,7 @@ func checkCreateAccessPolicy(c *client, baseURL string) {
 	// The host update follows the client insert; its uniqueness failure must
 	// roll back that insert, so retrying with the same client ID remains possible.
 	response, err := c.postJSONRaw("/api/prohibitorum/forward-auth-apps", map[string]any{
-		"clientId": "smoke-create-conflict", "host": "smoke-create-forward_auth-true.example.test", "accessRestricted": true,
+		"clientId": "smoke-create-conflict", "host": "smoke-create-forward-auth-true.example.test", "accessRestricted": true,
 	})
 	if err != nil {
 		log.Fatal(err)
