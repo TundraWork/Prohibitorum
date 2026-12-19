@@ -194,6 +194,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/prohibitorum/accounts/{id}/sign-in-locks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the account's sign-in methods locked after repeated failed attempts (admin only). */
+        get: operations["listAccountSignInLocks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/prohibitorum/accounts/{id}/tokens": {
         parameters: {
             query?: never;
@@ -256,6 +273,23 @@ export interface paths {
         put?: never;
         /** Kick all active sessions for an account. */
         post: operations["revokeAccountSessions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/prohibitorum/accounts/sign-in-locks/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Unlock every sign-in method of an account and reset its failed-attempt counts. */
+        post: operations["clearAccountSignInLocks"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1036,6 +1070,10 @@ export interface components {
             accountId: number;
             ticket: string;
         };
+        ClearSignInLocksInBody: {
+            /** Format: int32 */
+            id: number;
+        };
         ConsentedApp: {
             clientId: string;
             /** Format: date-time */
@@ -1462,6 +1500,18 @@ export interface components {
             retireAfter?: string;
             status: string;
             use: string;
+        };
+        SignInLock: {
+            /** @enum {string} */
+            factor: "password" | "totp" | "recovery_code";
+            /** Format: int32 */
+            failedAttempts: number;
+            knownBrowser: boolean;
+            /** Format: date-time */
+            lockedUntil: string;
+        };
+        SignInLocksResponse: {
+            items: components["schemas"]["SignInLock"][] | null;
         };
         SwitchConsentAccountInput: {
             consentTicket: string;
@@ -1964,6 +2014,37 @@ export interface operations {
             };
         };
     };
+    listAccountSignInLocks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInLocksResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicError"];
+                };
+            };
+        };
+    };
     listAccountTokens: {
         parameters: {
             query?: {
@@ -2085,6 +2166,37 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["RevokeAccountSessionsOutBody"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicError"];
+                };
+            };
+        };
+    };
+    clearAccountSignInLocks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClearSignInLocksInBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

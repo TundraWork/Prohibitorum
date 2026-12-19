@@ -115,6 +115,29 @@ describe("the headers table", () => {
   });
 });
 
+describe("the username warning", () => {
+  const warning = "A deleted account's username can be registered again";
+
+  it("shows while Remote-User is the username, and not for another source", async () => {
+    const user = userEvent.setup();
+    mount(forwardAuthAppFixture({ remoteUserSource: "username" }));
+    expect(await screen.findByText(warning)).toBeVisible();
+
+    await pickSource(user, "Account ID");
+    expect(screen.queryByText(warning)).toBeNull();
+  });
+
+  it("appears when the username is picked", async () => {
+    const user = userEvent.setup();
+    mount(forwardAuthAppFixture({ remoteUserSource: "sub" }));
+    await screen.findByRole("combobox", { name: "Remote-User" });
+    expect(screen.queryByText(warning)).toBeNull();
+
+    await pickSource(user, "Username");
+    expect(await screen.findByText(warning)).toBeVisible();
+  });
+});
+
 describe("changing Remote-User", () => {
   it("says the service sees a new account and names the action", async () => {
     const user = userEvent.setup();

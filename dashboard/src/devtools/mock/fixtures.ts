@@ -59,6 +59,7 @@ type Session = components["schemas"]["SessionView"];
 type MyAvatar = components["schemas"]["MyAvatarView"];
 type MyAvatarSource = components["schemas"]["MyAvatarSourceView"];
 type SessionListItem = components["schemas"]["SessionListItem"];
+type SignInLock = components["schemas"]["SignInLock"];
 type Identity = components["schemas"]["AccountIdentityView"];
 type Token = components["schemas"]["PersonalAccessTokenView"];
 type TokenApp = components["schemas"]["TokenApp"];
@@ -1769,6 +1770,50 @@ function accountSessions(
   );
 }
 
+/**
+ * The second account has its password locked on browsers it never signed in
+ * on; the long fixture locks every method, once on a known browser.
+ */
+function accountSignInLocks(
+  index: number,
+  access: MockConfig["admin"]["accountAccess"],
+): SignInLock[] {
+  if (access === "empty") return [];
+  const until = (minutes: number) => iso(minutes * 60_000);
+  if (access === "long") {
+    return [
+      {
+        factor: "password",
+        lockedUntil: until(15),
+        failedAttempts: 14,
+        knownBrowser: false,
+      },
+      {
+        factor: "totp",
+        lockedUntil: until(4),
+        failedAttempts: 11,
+        knownBrowser: false,
+      },
+      {
+        factor: "recovery_code",
+        lockedUntil: until(1),
+        failedAttempts: 3,
+        knownBrowser: true,
+      },
+    ];
+  }
+  return index === 1
+    ? [
+        {
+          factor: "password",
+          lockedUntil: until(15),
+          failedAttempts: 13,
+          knownBrowser: false,
+        },
+      ]
+    : [];
+}
+
 /** Accounts with an even id have none; the others have one of each level. */
 function accountTokens(
   index: number,
@@ -2702,6 +2747,12 @@ function readReply(
           items: accountSessions(id - 1, config.admin.accountAccess),
           nextCursor: "",
         }),
+      );
+    }
+    case "/api/prohibitorum/accounts/{id}/sign-in-locks": {
+      const id = accountIdInPath(request);
+      return guarded(config, () =>
+        json({ items: accountSignInLocks(id - 1, config.admin.accountAccess) }),
       );
     }
     case "/api/prohibitorum/accounts/{id}/tokens": {
@@ -3835,6 +3886,9 @@ function writeReply(
 
     case "/api/prohibitorum/accounts/revoke-sessions":
       return json({ revoked: 1 });
+
+    case "/api/prohibitorum/accounts/sign-in-locks/clear":
+      return empty();
 
     case "/api/prohibitorum/invitations": {
       if (method !== "POST") return undefined;

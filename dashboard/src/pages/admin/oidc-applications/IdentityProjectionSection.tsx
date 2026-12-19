@@ -12,6 +12,7 @@ import { withInlineReport } from "@/app/query-client";
 import { ConfirmDialog } from "@/components/custom/ConfirmDialog";
 import { ConsequenceFooter } from "@/components/custom/ConsequenceFooter";
 import { Section } from "@/components/custom/Section";
+import { UsernameIdentifierNotice } from "@/components/custom/UsernameIdentifierNotice";
 import { applyServerError } from "@/forms/server-errors";
 import { useAppForm } from "@/forms/use-app-form";
 import {
@@ -109,6 +110,10 @@ export function IdentityProjectionSection({ app }: { app: OidcApp }) {
 
   const dirty = useStore(form.store, (state) => !state.isDefaultValue);
   const submitting = useStore(form.store, (state) => state.isSubmitting);
+  const byUsername = useStore(
+    form.store,
+    (state) => state.values.subjectSource === "username",
+  );
   const sourceChanged = useStore(
     form.store,
     (state) => state.values.subjectSource !== savedSource,
@@ -178,6 +183,7 @@ export function IdentityProjectionSection({ app }: { app: OidcApp }) {
                   />
                 )}
               </form.AppField>
+              {byUsername && <UsernameIdentifierNotice />}
 
               <form.AppField name="aliases">
                 {() => <AliasTableField />}

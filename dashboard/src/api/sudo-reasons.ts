@@ -77,6 +77,10 @@ export const sudoReason = {
     id: "sudo.reason.reissue-enrollment",
     message: "Verify your identity to issue a new registration link.",
   }),
+  clearSignInLocks: msg({
+    id: "sudo.reason.clear-sign-in-locks",
+    message: "Verify your identity to unlock this account's sign-in.",
+  }),
   generateSigningKey: msg({
     id: "sudo.reason.generate-signing-key",
     message: "Verify your identity to generate a signing key.",

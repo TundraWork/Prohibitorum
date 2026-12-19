@@ -9,8 +9,9 @@ import type { PrincipalSource } from "@/api/raw-admin-paths";
  * The same three values are the OIDC subject source and the forward-auth
  * `Remote-User`, and the lists show them too, so their names are written once
  * here. The three differ in what the application sees, not in how the console
- * behaves: the account ID never changes, the username is readable but an
- * administrator can change it, and the verified email is readable but is
+ * behaves: the account ID never changes, the username is readable but is
+ * freed for a later account when its account is deleted, and the verified
+ * email is readable but is
  * withheld — the request refused rather than answered with another identifier —
  * while the address is unverified or shared with another account. The
  * description says that, because the reader is choosing what their own
@@ -30,7 +31,8 @@ const username = {
   label: msg({ id: "principal-source.username", message: "Username" }),
   description: msg({
     id: "principal-source.username.hint",
-    message: "Human-readable. An administrator can change it.",
+    message:
+      "Human-readable. Freed for a later account when its account is deleted.",
   }),
 } as const;
 

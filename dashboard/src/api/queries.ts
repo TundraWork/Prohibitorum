@@ -593,6 +593,24 @@ export function accountSessionsQueryOptions(id: number) {
   });
 }
 
+/**
+ * The account's sign-in methods locked by failed attempts. A lock lasts
+ * minutes, so the list is read fresh each time the page asks.
+ */
+export function accountSignInLocksQueryOptions(id: number) {
+  return queryOptions({
+    queryKey: ["admin", "accounts", id, "sign-in-locks"] as const,
+    staleTime: 0,
+    queryFn: ({ signal }) =>
+      requireJsonData(
+        client.GET("/api/prohibitorum/accounts/{id}/sign-in-locks", {
+          params: { path: { id } },
+          signal,
+        }),
+      ),
+  });
+}
+
 export function accountTokensQueryOptions(id: number) {
   return queryOptions({
     queryKey: ["admin", "accounts", id, "tokens"] as const,

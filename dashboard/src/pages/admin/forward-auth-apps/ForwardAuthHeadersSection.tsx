@@ -13,6 +13,7 @@ import { ConfirmDialog } from "@/components/custom/ConfirmDialog";
 import { ConsequenceFooter } from "@/components/custom/ConsequenceFooter";
 import { principalSourceLabel } from "@/components/custom/principal-sources";
 import { Section } from "@/components/custom/Section";
+import { UsernameIdentifierNotice } from "@/components/custom/UsernameIdentifierNotice";
 import {
   Table,
   TableBody,
@@ -90,6 +91,10 @@ export function ForwardAuthHeadersSection({ app }: { app: ForwardAuthApp }) {
 
   const dirty = useStore(form.store, (state) => !state.isDefaultValue);
   const submitting = useStore(form.store, (state) => state.isSubmitting);
+  const byUsername = useStore(
+    form.store,
+    (state) => state.values.remoteUserSource === "username",
+  );
 
   const title = t({
     id: "admin.forward-auth-apps.headers",
@@ -184,6 +189,7 @@ export function ForwardAuthHeadersSection({ app }: { app: ForwardAuthApp }) {
                   </HeaderRow>
                 </TableBody>
               </Table>
+              {byUsername && <UsernameIdentifierNotice />}
             </div>
           </Section>
         </form.Form>

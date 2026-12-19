@@ -326,6 +326,11 @@ msgid "admin.oidc-apps.new.kind.public.description"
 msgstr "在浏览器或移动设备上运行、无法安全保存密钥的应用。没有客户端密钥，每次请求通过 PKCE 验证。"
 
 #. js-lingui-explicit-id
+#: src/components/custom/UsernameIdentifierNotice.tsx
+msgid "principal-source.username.warning.title"
+msgstr "已删除账号的用户名可以被重新注册"
+
+#. js-lingui-explicit-id
 #: src/api/errors.ts
 msgid "error.invalid_manager_role"
 msgstr "已停用的账号不能被指派为应用管理员。"
@@ -1541,6 +1546,11 @@ msgstr "身份验证器验证码"
 #. js-lingui-explicit-id
 #: src/pages/public/enroll/PasswordTotpSetup.tsx
 msgid "enroll.password_totp.code"
+msgstr "身份验证器验证码"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.totp"
 msgstr "身份验证器验证码"
 
 #. js-lingui-explicit-id
@@ -3215,6 +3225,11 @@ msgid "admin.group.danger.delete-note"
 msgstr "删除此用户组及其成员设置。此操作无法撤销。"
 
 #. js-lingui-explicit-id
+#: src/components/custom/UsernameIdentifierNotice.tsx
+msgid "principal-source.username.warning.body"
+msgstr "账号删除后，它的用户名可以被之后的账号注册。应用会把这个新账号当作原来的用户，交给它原用户的数据和权限。账号 ID 不会改变，没有这个问题。"
+
+#. js-lingui-explicit-id
 #: src/pages/public/Consent.tsx
 msgid "consent.deny"
 msgstr "拒绝"
@@ -4188,6 +4203,11 @@ msgid "admin.federation.diagnostics.last.failed"
 msgstr "<0/>失败"
 
 #. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.attempts"
+msgstr "失败次数：{attempts}"
+
+#. js-lingui-explicit-id
 #: src/pages/admin/users/AccountIdentityFilter.tsx
 msgid "admin.users.filter.fieldLabel"
 msgstr "字段"
@@ -4502,7 +4522,7 @@ msgstr "色相"
 #. js-lingui-explicit-id
 #: src/components/custom/principal-sources.ts
 msgid "principal-source.username.hint"
-msgstr "易于识别，管理员可修改。"
+msgstr "易于识别。账号删除后，用户名可被之后的账号使用。"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/settings/GeneralPanel.tsx
@@ -5196,6 +5216,11 @@ msgstr "加载中"
 #: src/pages/admin/logs/audit-vocabulary.ts
 msgid "audit.event.factor_locked"
 msgstr "已锁定"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.until"
+msgstr "锁定至 {until}"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/logs/AdminLogs.tsx
@@ -5998,6 +6023,11 @@ msgid "admin.saml-apps.empty"
 msgstr "还没有 SAML 应用"
 
 #. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.empty"
+msgstr "没有被锁定的登录方式"
+
+#. js-lingui-explicit-id
 #: src/pages/devices/DeviceSessionList.tsx
 msgid "devices.sessions.empty"
 msgstr "没有已登录的设备"
@@ -6219,9 +6249,19 @@ msgid "settings.mail.enabled"
 msgstr "已开启"
 
 #. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.known-browser"
+msgstr "在此账号登录过的一个浏览器上"
+
+#. js-lingui-explicit-id
 #: src/pages/public/Pair.tsx
 msgid "pair.description"
 msgstr "在已登录 {instance} 的设备上打开“<0>设备</0>”，输入下面的配对码。"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.other-browsers"
+msgstr "在此账号未登录过的浏览器上"
 
 #. js-lingui-explicit-id
 #: src/components/custom/OutlineRail.tsx
@@ -6589,6 +6629,11 @@ msgstr "密码"
 #. js-lingui-explicit-id
 #: src/pages/public/enroll/PasswordTotpSetup.tsx
 msgid "enroll.password_totp.password"
+msgstr "密码"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.password"
 msgstr "密码"
 
 #. js-lingui-explicit-id
@@ -7039,6 +7084,11 @@ msgstr "收件人"
 #. js-lingui-explicit-id
 #: src/pages/Login.tsx
 msgid "login.recovery.code"
+msgstr "恢复码"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.recovery-code"
 msgstr "恢复码"
 
 #. js-lingui-explicit-id
@@ -8678,6 +8728,21 @@ msgid "admin.invitations.new.require_local.enforced"
 msgstr "该提供商已关闭登录，必须设置本地登录方式。"
 
 #. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.title"
+msgstr "登录锁定"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.table"
+msgstr "登录锁定"
+
+#. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.description"
+msgstr "因多次尝试失败而暂停的登录方式。每项锁定到所示时间会自动解除。"
+
+#. js-lingui-explicit-id
 #: src/components/custom/ObjectHeader.tsx
 #: src/pages/admin/identity-providers/AdminIdentityProviders.tsx
 msgid "object.status.sign-in-off"
@@ -8758,6 +8823,11 @@ msgstr "运营账号未登录，无法通过该提供商登录。"
 #: src/pages/admin/identity-providers/provider-readiness.tsx
 msgid "admin.federation.not-ready.vrchat-expired.sign-in"
 msgstr "运营账号会话已过期，无法通过该提供商登录。"
+
+#. js-lingui-explicit-id
+#: src/api/success-messages.ts
+msgid "success.sign-in-locks.cleared"
+msgstr "已解除登录锁定"
 
 #. js-lingui-explicit-id
 #: src/pages/admin/logs/audit-vocabulary.ts
@@ -10785,6 +10855,11 @@ msgid "audit.event.unlink"
 msgstr "已解绑"
 
 #. js-lingui-explicit-id
+#: src/pages/admin/users/AccountSignInLocksSection.tsx
+msgid "admin.user.sign-in-locks.clear"
+msgstr "解除登录锁定"
+
+#. js-lingui-explicit-id
 #: src/pages/security/PasskeysPanel.tsx
 msgid "security.passkeys.unnamed"
 msgstr "未命名通行密钥"
@@ -11584,6 +11659,11 @@ msgstr "关闭密码与身份验证器需要验证你的身份。"
 #: src/api/sudo-reasons.ts
 msgid "sudo.reason.unlink-identity"
 msgstr "解绑此身份需要验证你的身份。"
+
+#. js-lingui-explicit-id
+#: src/api/sudo-reasons.ts
+msgid "sudo.reason.clear-sign-in-locks"
+msgstr "解除此账号的登录锁定需要验证你的身份。"
 
 #. js-lingui-explicit-id
 #: src/pages/public/FederationFlow.tsx

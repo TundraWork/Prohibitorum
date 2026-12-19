@@ -1133,6 +1133,32 @@ export function deleteAccountMutationOptions(queryClient: QueryClient) {
   });
 }
 
+/**
+ * Unlocks every sign-in method of an account that failed attempts locked.
+ * It reopens guessing against the account, so it asks for sudo.
+ */
+export function clearAccountSignInLocksMutationOptions(
+  queryClient: QueryClient,
+) {
+  return mutationOptions({
+    meta: { success: successMessage.clearSignInLocks },
+    retry: false,
+    mutationFn: async (id: number) => {
+      await runWithSudo(
+        () =>
+          client.POST("/api/prohibitorum/accounts/sign-in-locks/clear", {
+            body: { id },
+          }),
+        sudoReason.clearSignInLocks,
+      );
+    },
+    onSuccess: (_result, id) =>
+      queryClient.invalidateQueries({
+        queryKey: ["admin", "accounts", id, "sign-in-locks"],
+      }),
+  });
+}
+
 /** Reveal-once: the returned URL is shown through `SecretReveal`. */
 export function reissueEnrollmentMutationOptions() {
   return mutationOptions({

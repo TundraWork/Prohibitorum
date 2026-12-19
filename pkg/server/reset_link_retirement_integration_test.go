@@ -189,3 +189,51 @@ func TestDisablingRetiresResetLinksPostgres(t *testing.T) {
 		t.Fatal("the retired link completed a reset")
 	}
 }
+
+// TestAdminSignInLocksListAndClearPostgres: the admin view lists the locks
+// left by failed attempts, telling a known browser's lock from the shared
+// one, and clearing drops every count of the account (PHB-245).
+func TestAdminSignInLocksListAndClearPostgres(t *testing.T) {
+	s, targetID := newResetLinkPostgresServer(t, "user")
+	ctx := context.Background()
+	if err := s.queries.TouchTrustedBrowser(ctx, db.TouchTrustedBrowserParams{AccountID: targetID, BrowserHash: "known"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []context.Context{ctx, authn.WithBrowserKey(ctx, "known")} {
+		for range 3 {
+			a, err := s.throttle.Begin(c, targetID, "password")
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Failed(c)
+		}
+	}
+	out, err := s.handleListAccountSignInLocks(ctx, &accountIDPathIn{ID: targetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := 0
+	for _, lock := range out.Body.Items {
+		if lock.Factor != "password" || lock.FailedAttempts != 3 || !lock.LockedUntil.After(time.Now()) {
+			t.Fatalf("lock = %+v", lock)
+		}
+		if lock.KnownBrowser {
+			known++
+		}
+	}
+	if len(out.Body.Items) != 2 || known != 1 {
+		t.Fatalf("locks = %+v, want the shared one and the known browser's", out.Body.Items)
+	}
+
+	in := &clearSignInLocksIn{}
+	in.Body.ID = targetID
+	if _, err := s.handleClearAccountSignInLocks(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = s.handleListAccountSignInLocks(ctx, &accountIDPathIn{ID: targetID}); err != nil || len(out.Body.Items) != 0 {
+		t.Fatalf("locks after clearing = %+v (%v)", out, err)
+	}
+	if _, err := s.throttle.Begin(ctx, targetID, "password"); err != nil {
+		t.Fatalf("still locked after clearing: %v", err)
+	}
+}

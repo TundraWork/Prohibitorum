@@ -898,6 +898,77 @@ type reissueEnrollmentIn struct {
 	}
 }
 
+// ----- sign-in locks (admin) ----------------------------------------------
+
+type accountIDPathIn struct {
+	ID int32 `path:"id"`
+}
+
+type signInLocksOut struct {
+	Body contract.SignInLocksResponse
+}
+
+func (s *Server) handleListAccountSignInLocks(ctx context.Context, in *accountIDPathIn) (*signInLocksOut, error) {
+	if _, err := s.queries.GetAccountByID(ctx, in.ID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, authErrToHuma(authn.ErrAccountNotFound())
+		}
+		return nil, fmt.Errorf("handleListAccountSignInLocks: load: %w", err)
+	}
+	rows, err := s.queries.ListAuthThrottleLocks(ctx, in.ID)
+	if err != nil {
+		return nil, fmt.Errorf("handleListAccountSignInLocks: list: %w", err)
+	}
+	out := &signInLocksOut{Body: contract.SignInLocksResponse{Items: make([]contract.SignInLock, 0, len(rows))}}
+	for _, row := range rows {
+		out.Body.Items = append(out.Body.Items, contract.SignInLock{
+			Factor:         row.Factor,
+			LockedUntil:    row.LockedUntil.Time,
+			FailedAttempts: row.FailedAttempts,
+			KnownBrowser:   row.Bucket != "",
+		})
+	}
+	return out, nil
+}
+
+type clearSignInLocksIn struct {
+	Body struct {
+		ID int32 `json:"id"`
+	}
+}
+
+// handleClearAccountSignInLocks lets an administrator let the owner back in
+// after outsiders' failed attempts locked a sign-in method (PHB-245): every
+// lock and failure count of the account is dropped.
+func (s *Server) handleClearAccountSignInLocks(ctx context.Context, in *clearSignInLocksIn) (*struct{}, error) {
+	if _, err := s.queries.GetAccountByID(ctx, in.Body.ID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, authErrToHuma(authn.ErrAccountNotFound())
+		}
+		return nil, fmt.Errorf("handleClearAccountSignInLocks: load: %w", err)
+	}
+	if err := s.queries.DeleteAuthThrottleForAccount(ctx, in.Body.ID); err != nil {
+		return nil, fmt.Errorf("handleClearAccountSignInLocks: clear: %w", err)
+	}
+	sess := authn.SessionFromContext(ctx)
+	actorID := int32(0)
+	if sess != nil {
+		actorID = sess.Account.ID
+	}
+	logx.WithContext(ctx).WithFields(logrus.Fields{
+		"event":     "auth.sign_in_locks_cleared",
+		"actor_id":  actorID,
+		"target_id": in.Body.ID,
+	}).Info("auth")
+	audit.RecordOrLog(ctx, s.Audit, audit.Record{
+		AccountID: auditActor(sess),
+		Factor:    audit.FactorAccount,
+		Event:     audit.EventUpdate,
+		Detail:    map[string]any{"target_id": in.Body.ID, "action": "clear_sign_in_locks"},
+	})
+	return nil, nil
+}
+
 type enrollmentURLOut struct {
 	Body contract.EnrollmentURLResponse
 }

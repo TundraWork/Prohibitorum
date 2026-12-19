@@ -916,6 +916,9 @@ func (s *Server) registerOperations() {
 	s.registerAdminBodyOpHTTP(s.router, "POST", "/api/prohibitorum/accounts/tokens/revoke", admin, s.handleRevokeAccountTokenHTTP)
 	registerOp(mgmt, contract.OperationRevokeAccountSessions, s.handleRevokeAccountSessions, admin)
 	registerSudoOp(s, mgmt, contract.OperationReissueEnrollment, s.handleReissueEnrollment, admin)
+	// Lifting a lock re-opens guessing against the account, so it takes sudo.
+	registerOp(mgmt, contract.OperationListAccountSignInLocks, s.handleListAccountSignInLocks, admin)
+	registerSudoOp(s, mgmt, contract.OperationClearAccountSignInLocks, s.handleClearAccountSignInLocks, admin)
 	registerOp(mgmt, contract.OperationCreateInvitation, s.handleCreateInvitation, admin)
 	registerOp(mgmt, contract.OperationListInvitations, s.handleListInvitations, admin)
 	registerOp(mgmt, contract.OperationRevokeInvitation, s.handleRevokeInvitation, admin)
