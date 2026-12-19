@@ -19,6 +19,7 @@ import (
 	"prohibitorum/pkg/authn"
 	inviteenrollment "prohibitorum/pkg/credential/enrollment"
 	"prohibitorum/pkg/db"
+	"prohibitorum/pkg/textclean"
 )
 
 var ErrLocalUsernameRequired = errors.New("federation: local username required")
@@ -148,8 +149,22 @@ func Resolve(
 	if err != nil {
 		return ResolveOutcome{}, err
 	}
-	return resolve(ctx, q, w, &resolverIDP, identity, identity.Username, upstreamData, pool)
+	cleaned := *identity
+	cleaned.DisplayName = upstreamDisplayName(identity.DisplayName)
+	return resolve(ctx, q, w, &resolverIDP, &cleaned, cleaned.Username, upstreamData, pool)
 }
+
+// upstreamDisplayName holds a provider's display name to the local rule
+// (account.ValidateDisplayName) before any account is created or updated
+// with it: control characters are dropped, the name is cut to 128 bytes on a
+// character boundary and trimmed. A name with nothing left is empty, which
+// every caller already replaces with the username.
+func upstreamDisplayName(name string) string {
+	return strings.TrimSpace(textclean.Line(name, maxDisplayNameBytes))
+}
+
+// maxDisplayNameBytes is account.ValidateDisplayName's length limit.
+const maxDisplayNameBytes = 128
 
 func resolve(
 	ctx context.Context,
@@ -1047,6 +1062,7 @@ func (r *Resolver) ResolveIdentity(ctx context.Context, provider Provider, ident
 	if err != nil {
 		return ResolveOutcome{}, err
 	}
+	identity.DisplayName = upstreamDisplayName(identity.DisplayName)
 	switch resolution.Intent {
 	case IntentLink:
 		if resolution.LinkAccountID == nil || *resolution.LinkAccountID <= 0 {

@@ -125,7 +125,7 @@ func addAppManagerCommands(parent *cobra.Command, cfg appPolicyCLI) {
 					log.Fatalf("manager list: %v", err)
 				}
 				for _, row := range rows {
-					fmt.Printf("%-32s %-32s %-12s %t\n", row.Username, row.DisplayName, row.Role, row.Disabled)
+					fmt.Printf("%-32s %-32s %-12s %t\n", cell(row.Username), cell(row.DisplayName), cell(row.Role), row.Disabled)
 				}
 				return
 			}
@@ -134,7 +134,7 @@ func addAppManagerCommands(parent *cobra.Command, cfg appPolicyCLI) {
 				log.Fatalf("manager list: %v", err)
 			}
 			for _, row := range rows {
-				fmt.Printf("%-32s %-32s %-12s %t\n", row.Username, row.DisplayName, row.Role, row.Disabled)
+				fmt.Printf("%-32s %-32s %-12s %t\n", cell(row.Username), cell(row.DisplayName), cell(row.Role), row.Disabled)
 			}
 		},
 	})
@@ -293,7 +293,7 @@ func addAppGroupCommands(parent *cobra.Command, cfg appPolicyCLI) {
 			}
 			fmt.Printf("%-8s %-12s %-32s %-32s %s\n", "ID", "KIND", "SLUG", "DISPLAY_NAME", "EXPOSED")
 			for _, group := range groups {
-				fmt.Printf("%-8d %-12s %-32s %-32s %t\n", group.ID, group.Kind, group.Slug, group.DisplayName, group.ExposedToDownstream)
+				fmt.Printf("%-8d %-12s %-32s %-32s %t\n", group.ID, cell(group.Kind), cell(group.Slug), cell(group.DisplayName), group.ExposedToDownstream)
 			}
 		},
 	})
@@ -362,7 +362,7 @@ func addAppGroupCommands(parent *cobra.Command, cfg appPolicyCLI) {
 			}
 			fmt.Printf("%-32s %-32s %s\n", "USERNAME", "DISPLAY_NAME", "MATCHED")
 			for _, preview := range previews {
-				fmt.Printf("%-32s %-32s %t\n", preview.Account.Username, preview.Account.DisplayName, preview.Matched)
+				fmt.Printf("%-32s %-32s %t\n", cell(preview.Account.Username), cell(preview.Account.DisplayName), preview.Matched)
 			}
 		},
 	}
@@ -411,7 +411,7 @@ func addAppDecisionCommands(parent *cobra.Command, cfg appPolicyCLI) {
 			}
 			fmt.Printf("%-32s %-32s %s\n", "USERNAME", "DISPLAY_NAME", "EFFECT")
 			for _, row := range rows {
-				fmt.Printf("%-32s %-32s %s\n", row.Username, row.DisplayName, row.Effect)
+				fmt.Printf("%-32s %-32s %s\n", cell(row.Username), cell(row.DisplayName), cell(row.Effect))
 			}
 		},
 	})
