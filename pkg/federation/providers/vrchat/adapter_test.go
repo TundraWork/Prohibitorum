@@ -147,9 +147,6 @@ func TestVRChatAdapterBeginAndCollectIdentity(t *testing.T) {
 	if result.Next.Public["proofUrl"] != "https://login.example.com/verify/vrchat/"+wantToken {
 		t.Errorf("proofUrl = %v", result.Next.Public["proofUrl"])
 	}
-	if result.Candidate == nil || result.Candidate.Issuer != issuerURL || result.Candidate.Subject != testUserID {
-		t.Errorf("Candidate = %+v", result.Candidate)
-	}
 	var private map[string]any
 	if err := json.Unmarshal(result.State, &private); err != nil {
 		t.Fatal(err)

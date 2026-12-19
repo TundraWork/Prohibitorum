@@ -81,7 +81,6 @@ func (a *localFlowAdapter) Advance(_ context.Context, _ federation.Provider, _ j
 				"proofUrl":   "https://id.example.test/verify/vrchat/public-proof",
 				"private":    "must-not-project",
 			}},
-			Candidate: &federation.IdentityKey{Issuer: localIssuer, Subject: localUserID},
 		}, nil
 	case federation.ActionPublishProof:
 		if a.verifyErr != nil {

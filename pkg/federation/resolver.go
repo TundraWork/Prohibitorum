@@ -1019,7 +1019,6 @@ type ResolveContext struct {
 }
 
 type IdentityResolver interface {
-	IdentityKnown(context.Context, IdentityKey) (bool, error)
 	ResolveIdentity(context.Context, Provider, VerifiedIdentity, ResolveContext) (ResolveOutcome, error)
 }
 
@@ -1031,23 +1030,6 @@ type Resolver struct {
 
 func NewResolver(queries ModesQueries, writer audit.Writer, pool *pgxpool.Pool) *Resolver {
 	return &Resolver{queries: queries, audit: writer, pool: pool}
-}
-
-func (r *Resolver) IdentityKnown(ctx context.Context, key IdentityKey) (bool, error) {
-	if key.Issuer == "" || key.Subject == "" {
-		return false, errors.New("federation: incomplete identity key")
-	}
-	_, err := r.queries.GetAccountIdentityByIssuerSub(ctx, db.GetAccountIdentityByIssuerSubParams{
-		UpstreamIss: key.Issuer,
-		UpstreamSub: key.Subject,
-	})
-	if err == nil {
-		return true, nil
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return false, fmt.Errorf("federation: identity lookup: %w", err)
 }
 
 func (r *Resolver) ResolveIdentity(ctx context.Context, provider Provider, identity VerifiedIdentity, resolution ResolveContext) (ResolveOutcome, error) {

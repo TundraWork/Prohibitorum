@@ -351,8 +351,7 @@ func (s *Service) PrepareFlow(ctx context.Context, request AdvanceRequest) (*Flo
 	if err != nil {
 		return nil, s.recordFailure(ctx, state, &request, provider.Slug, provider.DisplayName, err)
 	}
-	if result.Identity != nil || result.Next == nil || result.Avatar != nil ||
-		result.Candidate != nil && (result.Candidate.Issuer == "" || result.Candidate.Subject == "") {
+	if result.Identity != nil || result.Next == nil || result.Avatar != nil {
 		return nil, s.recordFailure(ctx, state, &request, provider.Slug, provider.DisplayName, NewFailure(FailureStateInvalid, nil))
 	}
 	if err := validateAdapterState(result.State); err != nil {
@@ -362,21 +361,10 @@ func (s *Service) PrepareFlow(ctx context.Context, request AdvanceRequest) (*Flo
 		return nil, err
 	}
 	next := cloneAction(*result.Next)
-	if result.Candidate != nil && state.Intent == IntentLogin && provider.Mode == ModeAutoProvision {
-		known, lookupErr := s.resolver.IdentityKnown(operationCtx, *result.Candidate)
-		if leaseErr := lease.check(); leaseErr != nil {
-			return nil, leaseErr
-		}
-		if lookupErr != nil {
-			return nil, lookupErr
-		}
-		if !known {
-			if next.Public == nil {
-				next.Public = make(map[string]any)
-			}
-			next.Public["requiresLocalUsername"] = true
-		}
-	}
+	// Whether the identity already has an account is not answered here: the
+	// caller has not proven the VRChat profile is theirs yet. A new account's
+	// username is asked for after the proof, when VerifyFlow answers
+	// local_username_required and restores the flow with the prompt.
 	state.AdapterState = append(json.RawMessage(nil), result.State...)
 	state.CurrentAction = next
 	updated, err := state.Encode()
@@ -433,7 +421,7 @@ func (s *Service) VerifyFlow(ctx context.Context, request AdvanceRequest) (*Comp
 	if leaseErr := lease.check(); leaseErr != nil {
 		return nil, s.restoreAfterFailure(operationCtx, request, provider.Slug, provider.DisplayName, state, raw, leaseErr, false)
 	}
-	if result.Identity == nil || result.Next != nil || len(result.State) != 0 || result.Candidate != nil {
+	if result.Identity == nil || result.Next != nil || len(result.State) != 0 {
 		return nil, s.restoreAfterFailure(operationCtx, request, provider.Slug, provider.DisplayName, state, raw, NewFailure(FailureStateInvalid, nil), false)
 	}
 	// The sign-in switch may be flipped while the user sits at the upstream
@@ -762,9 +750,20 @@ func (s *Service) recordVRChatTransition(ctx context.Context, event string, stat
 	})
 }
 
+// restoreAfterFailure answers a failed verify on a flow it has already
+// consumed, putting the flow back only when the reader can still finish it
+// (retryable): a local username to supply, or a local step such as a VRChat
+// proof to check again. A flow waiting on a redirect stays consumed, since the
+// upstream response it carried is single-use, and so does any flow that failed
+// a security check: its state, nonce and PKCE verifier are never offered to
+// another callback.
 func (s *Service) restoreAfterFailure(ctx context.Context, request AdvanceRequest, providerSlug, providerName string, state *FlowState, originalRaw string, cause error, requireUsername bool) error {
+	retryable := requireUsername || state.CurrentAction.Kind != ActionRedirect && !failedSecurityCheck(cause)
 	if state.Protocol != "vrchat" {
 		publicErr := s.recordFailure(ctx, state, &request, providerSlug, providerName, cause)
+		if !retryable {
+			return publicErr
+		}
 		return s.restore(ctx, request.FlowID, state, originalRaw, publicErr, requireUsername)
 	}
 	publicErr := cause
@@ -782,6 +781,10 @@ func (s *Service) restoreAfterFailure(ctx context.Context, request AdvanceReques
 		}
 	}
 	publicErr = authn.WithFederation(publicErr, providerSlug, providerName)
+	if !retryable {
+		s.recordVRChatFailure(ctx, state, providerSlug, cause)
+		return publicErr
+	}
 	restored := s.restore(ctx, request.FlowID, state, originalRaw, publicErr, requireUsername)
 	auditCause := cause
 	if errors.Is(restored, ErrKVUnavailable) {
@@ -789,6 +792,22 @@ func (s *Service) restoreAfterFailure(ctx context.Context, request AdvanceReques
 	}
 	s.recordVRChatFailure(ctx, state, providerSlug, auditCause)
 	return restored
+}
+
+// failedSecurityCheck reports a failure that says the flow or the proof was
+// not what this server issued, as opposed to one the reader can retry: a
+// proof not yet published, a username to choose, an upstream that is busy.
+func failedSecurityCheck(err error) bool {
+	reason, ok := FailureReasonOf(err)
+	if !ok {
+		return false
+	}
+	switch reason {
+	case FailureStateInvalid, FailureActionInvalid, FailureBrowserBindingMismatch,
+		FailureSessionSwap, FailureIssuerMismatch, FailureVRChatIdentityInvalid:
+		return true
+	}
+	return false
 }
 
 func (s *Service) restore(ctx context.Context, flowID string, state *FlowState, originalRaw string, cause error, requireUsername bool) error {

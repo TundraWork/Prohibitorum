@@ -156,10 +156,6 @@ type steamServiceResolver struct {
 	identity federationcore.VerifiedIdentity
 }
 
-func (*steamServiceResolver) IdentityKnown(context.Context, federationcore.IdentityKey) (bool, error) {
-	return false, nil
-}
-
 func (r *steamServiceResolver) ResolveIdentity(_ context.Context, provider federationcore.Provider, identity federationcore.VerifiedIdentity, _ federationcore.ResolveContext) (federationcore.ResolveOutcome, error) {
 	r.identity = identity
 	return federationcore.ResolveOutcome{
