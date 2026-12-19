@@ -102,10 +102,11 @@ export function AdminForwardAuthAppNew() {
       } catch (error) {
         if (isCancellation(error)) return;
         applyServerError(form, error, {
-          // A duplicate Client ID and a duplicate hostname are the same code
-          // from the server; the Client ID is the field that names the request,
-          // so the message lands there.
-          codes: { oidc_client_already_exists: "clientId" },
+          codes: {
+            oidc_client_already_exists: "clientId",
+            forward_auth_host_taken: "host",
+            invalid_forward_auth_host: "host",
+          },
           locations: {},
         });
       }

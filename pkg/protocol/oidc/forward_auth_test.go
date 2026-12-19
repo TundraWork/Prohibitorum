@@ -41,7 +41,7 @@ func TestForwardAuth_PKCE_S256(t *testing.T) {
 func TestForwardAuth_Session_RoundTrip(t *testing.T) {
 	ctx := context.Background()
 	store := kv.NewMemoryStore()
-	tok, err := mintFASession(ctx, store, faSession{AccountID: 42, ClientID: "svc"}, time.Hour)
+	tok, err := mintFASession(ctx, store, liveFASession(42, "svc"), time.Hour)
 	if err != nil {
 		t.Fatalf("mint: %v", err)
 	}
@@ -57,7 +57,7 @@ func TestForwardAuth_Session_RoundTrip(t *testing.T) {
 func TestForwardAuth_State_SingleUse(t *testing.T) {
 	ctx := context.Background()
 	store := kv.NewMemoryStore()
-	id, err := mintFAState(ctx, store, faState{OriginalURL: "https://app.acme.io/foo", ClientID: "svc", Verifier: "v"}, 5*time.Minute)
+	id, err := mintFAState(ctx, store, faState{BrowserHash: faBindingHash(testFABinding), OriginalURL: "https://app.acme.io/foo", ClientID: "svc", Verifier: "v"}, 5*time.Minute)
 	if err != nil {
 		t.Fatalf("mint: %v", err)
 	}
@@ -134,6 +134,10 @@ type fakeFAQueries struct {
 	// primaryEmail / primaryErr drive GetAccountPrimaryEmail.
 	primaryEmail *string
 	primaryErr   error
+	// revokedSessions lists the Prohibitorum session IDs GetSession reports
+	// as revoked; sessionErr fails every GetSession.
+	revokedSessions map[string]bool
+	sessionErr      error
 	// Captured params for RegisterForwardAuthApp tests.
 	insertParams   *db.InsertOIDCClientParams
 	faConfigParams *db.SetForwardAuthConfigParams
@@ -147,6 +151,16 @@ func (f *fakeFAQueries) GetForwardAuthClientByHost(_ context.Context, host pgtyp
 		return db.GetForwardAuthClientByHostRow{}, pgx.ErrNoRows
 	}
 	return f.faClient, nil
+}
+
+func (f *fakeFAQueries) GetSession(_ context.Context, id string) (db.Session, error) {
+	if f.sessionErr != nil {
+		return db.Session{}, f.sessionErr
+	}
+	if f.revokedSessions[id] {
+		return db.Session{}, pgx.ErrNoRows
+	}
+	return db.Session{ID: id}, nil
 }
 
 func (f *fakeFAQueries) GetAccountByID(_ context.Context, _ int32) (db.Account, error) {
@@ -370,7 +384,7 @@ func TestForwardAuthVerify_ValidCookie_200WithHeaders(t *testing.T) {
 	}}
 
 	// Pre-seed a forward-auth session in the provider's KV store.
-	token, err := mintFASession(ctx, store, faSession{AccountID: 42, ClientID: "svc"}, time.Hour)
+	token, err := mintFASession(ctx, store, liveFASession(42, "svc"), time.Hour)
 	if err != nil {
 		t.Fatalf("mintFASession: %v", err)
 	}
@@ -401,7 +415,7 @@ func TestForwardAuthVerify_SessionUsesConfiguredRemoteUser(t *testing.T) {
 		primaryEmail: &primary,
 	}
 	p, store := newFAProvider(q)
-	token, err := mintFASession(ctx, store, faSession{AccountID: 42, ClientID: "svc"}, time.Hour)
+	token, err := mintFASession(ctx, store, liveFASession(42, "svc"), time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +438,7 @@ func TestForwardAuthVerify_RevokedAccess_Redirects(t *testing.T) {
 	}
 	p, store := newFAProvider(q)
 
-	token, err := mintFASession(ctx, store, faSession{AccountID: 42, ClientID: "svc"}, time.Hour)
+	token, err := mintFASession(ctx, store, liveFASession(42, "svc"), time.Hour)
 	if err != nil {
 		t.Fatalf("mintFASession: %v", err)
 	}
@@ -503,6 +517,7 @@ func TestForwardAuthVerify_ReturnURLStaysOnHost(t *testing.T) {
 			checkReturn("state OriginalURL", st.OriginalURL)
 
 			code, err := mintCode(ctx, store, authCode{
+				SessionID:           liveSessionID,
 				ClientID:            "svc",
 				AccountID:           42,
 				RedirectURI:         ForwardAuthCallbackURI("app.acme.io"),
@@ -512,8 +527,14 @@ func TestForwardAuthVerify_ReturnURLStaysOnHost(t *testing.T) {
 			if err != nil {
 				t.Fatalf("mintCode: %v", err)
 			}
+			// The browser comes back with the login-binding cookie verify set.
+			callback := newFACallbackRequest("https", "app.acme.io", code, stateID)
+			callback.Header.Del("Cookie")
+			for _, c := range rec.Result().Cookies() {
+				callback.AddCookie(c)
+			}
 			rec = httptest.NewRecorder()
-			p.HandleForwardAuthCallback(rec, newFACallbackRequest("https", "app.acme.io", code, stateID))
+			p.HandleForwardAuthCallback(rec, callback)
 			if rec.Code != http.StatusFound {
 				t.Fatalf("callback status = %d, want 302; body=%s", rec.Code, rec.Body.String())
 			}
@@ -561,7 +582,7 @@ func TestForwardAuthVerify_InvalidForwardedURI_IgnoredWithoutLogin(t *testing.T)
 		pat:        db.PersonalAccessToken{ID: 7, AccountID: 42, Access: "all_apps"},
 	}
 	p, store := newFAProvider(q)
-	token, err := mintFASession(ctx, store, faSession{AccountID: 42, ClientID: "svc"}, time.Hour)
+	token, err := mintFASession(ctx, store, liveFASession(42, "svc"), time.Hour)
 	if err != nil {
 		t.Fatalf("mintFASession: %v", err)
 	}
@@ -584,14 +605,34 @@ func TestForwardAuthVerify_InvalidForwardedURI_IgnoredWithoutLogin(t *testing.T)
 // ---------------------------------------------------------------------------
 
 // newFACallbackRequest builds a GET request to the callback URL on the protected
-// domain with X-Forwarded-* headers set.
+// domain with X-Forwarded-* headers set, from the browser holding
+// testFABinding (the one verify redirected; see boundFAState).
 func newFACallbackRequest(proto, host, code, stateID string) *http.Request {
 	u := proto + "://" + host + ForwardAuthPathPrefix + "/callback?code=" + code + "&state=" + stateID
 	req := httptest.NewRequest(http.MethodGet, u, nil)
 	req.Header.Set("X-Forwarded-Host", host)
 	req.Header.Set("X-Forwarded-Proto", proto)
+	req.AddCookie(&http.Cookie{Name: faBindingCookieName(proto == "https"), Value: testFABinding})
 	return req
 }
+
+// testFABinding is the login-binding cookie of the browser the callback tests
+// act as.
+const testFABinding = "Zm9yd2FyZC1hdXRoLWxvZ2luLWJpbmRpbmctdGVzdDA"
+
+// liveSessionID names a Prohibitorum session fakeFAQueries reports live.
+const liveSessionID = "sid-live"
+
+// liveFASession is a forward-auth session for the zero-time "svc"-style
+// fixture client on app.acme.io, minted from a live Prohibitorum session.
+func liveFASession(accountID int32, clientID string) faSession {
+	return faSession{
+		AccountID: accountID, ClientID: clientID, SessionID: liveSessionID,
+		ClientCreatedAt: faClientInstance(db.GetForwardAuthClientByHostRow{}), Host: "app.acme.io",
+	}
+}
+
+var svcFAClient = db.GetForwardAuthClientByHostRow{ClientID: "svc"}
 
 // hasFACookie returns the value of the forward-auth cookie (with or without
 // __Host- prefix) from rec, or "" if absent.
@@ -607,11 +648,12 @@ func hasFACookie(rec *httptest.ResponseRecorder, secure bool) string {
 
 func TestForwardAuthCallback_Success(t *testing.T) {
 	ctx := context.Background()
-	p, store := newFAProvider(&fakeFAQueries{})
+	p, store := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 	p.cfg.ForwardAuth.SessionTTL = time.Hour
 
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 	stateID, err := mintFAState(ctx, store, faState{
+		BrowserHash: faBindingHash(testFABinding),
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    verifier,
@@ -620,6 +662,7 @@ func TestForwardAuthCallback_Success(t *testing.T) {
 		t.Fatalf("mintFAState: %v", err)
 	}
 	code, err := mintCode(ctx, store, authCode{
+		SessionID:           liveSessionID,
 		ClientID:            "svc",
 		AccountID:           42,
 		RedirectURI:         "https://app.acme.io" + ForwardAuthPathPrefix + "/callback",
@@ -655,7 +698,7 @@ func TestForwardAuthCallback_Success(t *testing.T) {
 // session it would mint is not, so the callback refuses it.
 func TestForwardAuthCallback_RefusesPATCode(t *testing.T) {
 	ctx := context.Background()
-	p, store, ra := newFAProviderAudit(&fakeFAQueries{})
+	p, store, ra := newFAProviderAudit(&fakeFAQueries{faClient: svcFAClient})
 	spy := &faSessionSpy{Store: store}
 	p.kv = spy
 	store = spy
@@ -663,6 +706,7 @@ func TestForwardAuthCallback_RefusesPATCode(t *testing.T) {
 
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 	stateID, err := mintFAState(ctx, store, faState{
+		BrowserHash: faBindingHash(testFABinding),
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    verifier,
@@ -671,6 +715,7 @@ func TestForwardAuthCallback_RefusesPATCode(t *testing.T) {
 		t.Fatalf("mintFAState: %v", err)
 	}
 	code, err := mintCode(ctx, store, authCode{
+		SessionID:           liveSessionID,
 		ClientID:            "svc",
 		AccountID:           42,
 		PATID:               91,
@@ -740,13 +785,14 @@ func TestForwardAuthCallback_OffHostOriginalURL_RedirectsToHostRoot(t *testing.T
 	} {
 		t.Run(original, func(t *testing.T) {
 			ctx := context.Background()
-			p, store := newFAProvider(&fakeFAQueries{})
+			p, store := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 			verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
-			stateID, err := mintFAState(ctx, store, faState{OriginalURL: original, ClientID: "svc", Verifier: verifier}, 5*time.Minute)
+			stateID, err := mintFAState(ctx, store, faState{BrowserHash: faBindingHash(testFABinding), OriginalURL: original, ClientID: "svc", Verifier: verifier}, 5*time.Minute)
 			if err != nil {
 				t.Fatalf("mintFAState: %v", err)
 			}
 			code, err := mintCode(ctx, store, authCode{
+				SessionID:           liveSessionID,
 				ClientID:            "svc",
 				AccountID:           42,
 				RedirectURI:         ForwardAuthCallbackURI("app.acme.io"),
@@ -776,13 +822,14 @@ func TestForwardAuthCallback_OffHostOriginalURL_RedirectsToHostRoot(t *testing.T
 // forwarded one, so the original page is kept rather than the root.
 func TestForwardAuthCallback_ProxyRewritesHost_KeepsOriginalURL(t *testing.T) {
 	ctx := context.Background()
-	p, store := newFAProvider(&fakeFAQueries{})
+	p, store := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
-	stateID, err := mintFAState(ctx, store, faState{OriginalURL: "https://app.acme.io/foo", ClientID: "svc", Verifier: verifier}, 5*time.Minute)
+	stateID, err := mintFAState(ctx, store, faState{BrowserHash: faBindingHash(testFABinding), OriginalURL: "https://app.acme.io/foo", ClientID: "svc", Verifier: verifier}, 5*time.Minute)
 	if err != nil {
 		t.Fatalf("mintFAState: %v", err)
 	}
 	code, err := mintCode(ctx, store, authCode{
+		SessionID:           liveSessionID,
 		ClientID:            "svc",
 		AccountID:           42,
 		RedirectURI:         ForwardAuthCallbackURI("app.acme.io"),
@@ -803,11 +850,12 @@ func TestForwardAuthCallback_ProxyRewritesHost_KeepsOriginalURL(t *testing.T) {
 
 func TestForwardAuthCallback_PKCEMismatch_Rejected(t *testing.T) {
 	ctx := context.Background()
-	p, store := newFAProvider(&fakeFAQueries{})
+	p, store := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 	p.cfg.ForwardAuth.SessionTTL = time.Hour
 
 	// state.Verifier="wrong" but code carries challenge for "right"
 	stateID, err := mintFAState(ctx, store, faState{
+		BrowserHash: faBindingHash(testFABinding),
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    "wrong-verifier",
@@ -816,6 +864,7 @@ func TestForwardAuthCallback_PKCEMismatch_Rejected(t *testing.T) {
 		t.Fatalf("mintFAState: %v", err)
 	}
 	code, err := mintCode(ctx, store, authCode{
+		SessionID:           liveSessionID,
 		ClientID:            "svc",
 		AccountID:           42,
 		RedirectURI:         "https://app.acme.io" + ForwardAuthPathPrefix + "/callback",
@@ -842,12 +891,13 @@ func TestForwardAuthCallback_PKCEMismatch_Rejected(t *testing.T) {
 
 func TestForwardAuthCallback_ClientMismatch_Rejected(t *testing.T) {
 	ctx := context.Background()
-	p, store := newFAProvider(&fakeFAQueries{})
+	p, store := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 	p.cfg.ForwardAuth.SessionTTL = time.Hour
 
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 	// state says client "svc" but code carries "other-client"
 	stateID, err := mintFAState(ctx, store, faState{
+		BrowserHash: faBindingHash(testFABinding),
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    verifier,
@@ -856,6 +906,7 @@ func TestForwardAuthCallback_ClientMismatch_Rejected(t *testing.T) {
 		t.Fatalf("mintFAState: %v", err)
 	}
 	code, err := mintCode(ctx, store, authCode{
+		SessionID:           liveSessionID,
 		ClientID:            "other-client",
 		AccountID:           42,
 		RedirectURI:         "https://app.acme.io" + ForwardAuthPathPrefix + "/callback",
@@ -881,11 +932,12 @@ func TestForwardAuthCallback_ClientMismatch_Rejected(t *testing.T) {
 
 func TestForwardAuthCallback_RedirectURIMismatch_Rejected(t *testing.T) {
 	ctx := context.Background()
-	p, store := newFAProvider(&fakeFAQueries{})
+	p, store := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 	p.cfg.ForwardAuth.SessionTTL = time.Hour
 
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 	stateID, err := mintFAState(ctx, store, faState{
+		BrowserHash: faBindingHash(testFABinding),
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    verifier,
@@ -895,6 +947,7 @@ func TestForwardAuthCallback_RedirectURIMismatch_Rejected(t *testing.T) {
 	}
 	// RedirectURI points to a different host
 	code, err := mintCode(ctx, store, authCode{
+		SessionID:           liveSessionID,
 		ClientID:            "svc",
 		AccountID:           42,
 		RedirectURI:         "https://evil.example.com" + ForwardAuthPathPrefix + "/callback",
@@ -920,11 +973,12 @@ func TestForwardAuthCallback_RedirectURIMismatch_Rejected(t *testing.T) {
 
 func TestForwardAuthCallback_UsedState_Rejected(t *testing.T) {
 	ctx := context.Background()
-	p, store := newFAProvider(&fakeFAQueries{})
+	p, store := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 	p.cfg.ForwardAuth.SessionTTL = time.Hour
 
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 	stateID, err := mintFAState(ctx, store, faState{
+		BrowserHash: faBindingHash(testFABinding),
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    verifier,
@@ -936,6 +990,7 @@ func TestForwardAuthCallback_UsedState_Rejected(t *testing.T) {
 	popFAState(ctx, store, stateID)
 
 	code, err := mintCode(ctx, store, authCode{
+		SessionID:           liveSessionID,
 		ClientID:            "svc",
 		AccountID:           42,
 		RedirectURI:         "https://app.acme.io" + ForwardAuthPathPrefix + "/callback",
@@ -961,13 +1016,14 @@ func TestForwardAuthCallback_UsedState_Rejected(t *testing.T) {
 
 func TestForwardAuthCallback_UsedCode_Rejected(t *testing.T) {
 	ctx := context.Background()
-	p, store := newFAProvider(&fakeFAQueries{})
+	p, store := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 	p.cfg.ForwardAuth.SessionTTL = time.Hour
 
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 
 	mintAndConsume := func() (string, string) {
 		stateID, err := mintFAState(ctx, store, faState{
+			BrowserHash: faBindingHash(testFABinding),
 			OriginalURL: "https://app.acme.io/foo",
 			ClientID:    "svc",
 			Verifier:    verifier,
@@ -976,6 +1032,7 @@ func TestForwardAuthCallback_UsedCode_Rejected(t *testing.T) {
 			t.Fatalf("mintFAState: %v", err)
 		}
 		code, err := mintCode(ctx, store, authCode{
+			SessionID:           liveSessionID,
 			ClientID:            "svc",
 			AccountID:           42,
 			RedirectURI:         "https://app.acme.io" + ForwardAuthPathPrefix + "/callback",
@@ -998,6 +1055,7 @@ func TestForwardAuthCallback_UsedCode_Rejected(t *testing.T) {
 
 	// Second call: same code, fresh state — consumeCode must reject the used code
 	stateID2, _ := mintFAState(ctx, store, faState{
+		BrowserHash: faBindingHash(testFABinding),
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    verifier,
@@ -1016,10 +1074,11 @@ func TestForwardAuthCallback_UsedCode_Rejected(t *testing.T) {
 
 func TestForwardAuthCallback_MissingCode_Rejected(t *testing.T) {
 	ctx := context.Background()
-	p, store := newFAProvider(&fakeFAQueries{})
+	p, store := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 	p.cfg.ForwardAuth.SessionTTL = time.Hour
 
 	stateID, err := mintFAState(ctx, store, faState{
+		BrowserHash: faBindingHash(testFABinding),
 		OriginalURL: "https://app.acme.io/foo",
 		ClientID:    "svc",
 		Verifier:    "v",
@@ -1044,11 +1103,12 @@ func TestForwardAuthCallback_MissingCode_Rejected(t *testing.T) {
 
 func TestForwardAuthCallback_MissingState_Rejected(t *testing.T) {
 	ctx := context.Background()
-	p, store := newFAProvider(&fakeFAQueries{})
+	p, store := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 	p.cfg.ForwardAuth.SessionTTL = time.Hour
 
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 	code, err := mintCode(ctx, store, authCode{
+		SessionID:           liveSessionID,
 		ClientID:            "svc",
 		AccountID:           42,
 		RedirectURI:         "https://app.acme.io" + ForwardAuthPathPrefix + "/callback",
@@ -1074,7 +1134,7 @@ func TestForwardAuthCallback_MissingState_Rejected(t *testing.T) {
 }
 
 func TestRegisterForwardAuthApp_BuildsPublicPKCEClient(t *testing.T) {
-	f := &fakeFAQueries{}
+	f := &fakeFAQueries{faClient: svcFAClient}
 	client, err := RegisterForwardAuthApp(context.Background(), f, "fa-client", "app.example.test", "App")
 	if err != nil {
 		t.Fatalf("RegisterForwardAuthApp: %v", err)
@@ -1112,7 +1172,7 @@ func TestRegisterForwardAuthApp_BuildsPublicPKCEClient(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestHandleForwardAuthSignOut_ClearsSessionAndRedirects(t *testing.T) {
-	p, store := newFAProvider(&fakeFAQueries{})
+	p, store := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 	// Seed a per-domain session keyed by the cookie token.
 	const tok = "tok-123"
 	if err := store.SetEx(context.Background(), faSessionKey(tok), `{"account_id":1,"client_id":"fa"}`, time.Hour); err != nil {
@@ -1174,7 +1234,7 @@ func TestHandleForwardAuthSignOut_SignOutPass(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := context.Background()
-			p, store := newFAProvider(&fakeFAQueries{})
+			p, store := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 			if c.session {
 				if err := store.SetEx(ctx, faSessionKey("tok-1"), `{"account_id":7,"client_id":"fa"}`, time.Hour); err != nil {
 					t.Fatalf("seed: %v", err)
@@ -1250,7 +1310,7 @@ func (s signOutPassStore) SetEx(ctx context.Context, key, value string, ttl time
 // sign-out: the app session still ends and the redirect still happens.
 func TestHandleForwardAuthSignOut_PassStoreFailure(t *testing.T) {
 	ctx := context.Background()
-	p, store := newFAProvider(&fakeFAQueries{})
+	p, store := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 	if err := store.SetEx(ctx, faSessionKey("tok-1"), `{"account_id":7,"client_id":"fa"}`, time.Hour); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -1287,7 +1347,7 @@ func faCookieCleared(rec *httptest.ResponseRecorder) bool {
 }
 
 func TestConsumeForwardAuthSignOut_UnknownToken(t *testing.T) {
-	p, _ := newFAProvider(&fakeFAQueries{})
+	p, _ := newFAProvider(&fakeFAQueries{faClient: svcFAClient})
 	for _, token := range []string{"", "never-issued"} {
 		if _, ok := p.ConsumeForwardAuthSignOut(context.Background(), token); ok {
 			t.Errorf("ConsumeForwardAuthSignOut(%q) ok, want false", token)
@@ -1509,7 +1569,7 @@ func TestForwardAuthVerify_PAT_PrecedesCookie(t *testing.T) {
 		patErr:   pgx.ErrNoRows,
 	}
 	p, store := newFAProvider(q)
-	token, _ := mintFASession(context.Background(), store, faSession{AccountID: 42, ClientID: "svc"}, time.Hour)
+	token, _ := mintFASession(context.Background(), store, liveFASession(42, "svc"), time.Hour)
 	rec := httptest.NewRecorder()
 	p.HandleForwardAuthVerify(rec, faPATRequest("app.acme.io", "prohibitorum_pat_bad", faCookie(true, token)))
 	if rec.Code != http.StatusUnauthorized {
@@ -1525,7 +1585,7 @@ func TestForwardAuthVerify_ApplicationAuthorizationDoesNotSelectPAT(t *testing.T
 			var cookie *http.Cookie
 			want := http.StatusFound
 			if withCookie {
-				token, err := mintFASession(context.Background(), store, faSession{AccountID: 42, ClientID: "svc"}, time.Hour)
+				token, err := mintFASession(context.Background(), store, liveFASession(42, "svc"), time.Hour)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1546,7 +1606,7 @@ func TestForwardAuthVerify_MalformedPATHeaderNeverFallsBack(t *testing.T) {
 	for _, values := range [][]string{{""}, {" "}, {"Bearer token"}, {"one,two"}, {"one", "two"}, {" prohibitorum_pat_x"}, {"prohibitorum_pat_x "}} {
 		q := &fakeFAQueries{faClient: db.GetForwardAuthClientByHostRow{ClientID: "svc"}, authorized: true, acct: db.Account{ID: 42}}
 		p, store := newFAProvider(q)
-		token, err := mintFASession(context.Background(), store, faSession{AccountID: 42, ClientID: "svc"}, time.Hour)
+		token, err := mintFASession(context.Background(), store, liveFASession(42, "svc"), time.Hour)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1631,7 +1691,7 @@ func TestForwardAuthAudit_Cookie_RBACDenied(t *testing.T) {
 	}
 	p, store, ra := newFAProviderAudit(q)
 
-	token, err := mintFASession(ctx, store, faSession{AccountID: acctID, ClientID: "svc"}, time.Hour)
+	token, err := mintFASession(ctx, store, liveFASession(acctID, "svc"), time.Hour)
 	if err != nil {
 		t.Fatalf("mintFASession: %v", err)
 	}

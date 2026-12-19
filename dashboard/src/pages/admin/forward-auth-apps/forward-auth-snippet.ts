@@ -17,7 +17,13 @@
  * is served from (what Traefik calls) and the host being protected (the
  * router's rule, and the scope of the per-domain cookie). Nothing else varies
  * between forward-auth applications.
+ *
+ * The host is written into a Traefik rule and into YAML keys unescaped, so a
+ * host that is not a hostname produces no snippet at all: a backtick or a line
+ * break in it would add routes the operator never asked for. The server only
+ * stores hostnames, but a value saved before it checked may still be there.
  */
+import { hostProblem } from "@/pages/admin/forward-auth-apps/forward-auth-validation";
 
 /** The address a browser reaches the console at, e.g. `https://auth.example.com`. */
 export interface SnippetInput {
@@ -76,7 +82,11 @@ function withoutTrailingSlash(value: string): string {
  * application is configured to emit — the value that varies is inside
  * `Remote-User`, not which headers exist.
  */
-export function forwardAuthSnippet({ baseUrl, host }: SnippetInput): string {
+export function forwardAuthSnippet({
+  baseUrl,
+  host,
+}: SnippetInput): string | null {
+  if (hostProblem(host) !== undefined) return null;
   const origin = withoutTrailingSlash(baseUrl);
   const service = `${host}-backend`;
   return `http:

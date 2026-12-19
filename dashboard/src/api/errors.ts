@@ -486,7 +486,16 @@ const errorMessages: Readonly<Record<string, MessageDescriptor>> = {
   }),
   oidc_client_already_exists: msg({
     id: "error.oidc_client_already_exists",
-    message: "That Client ID or host name is already in use.",
+    message: "That Client ID is already in use.",
+  }),
+  forward_auth_host_taken: msg({
+    id: "error.forward_auth_host_taken",
+    message: "Another forward-auth application already uses this hostname.",
+  }),
+  invalid_forward_auth_host: msg({
+    id: "error.invalid_forward_auth_host",
+    message:
+      "Use a lowercase hostname with no scheme and no port, such as app.example.com.",
   }),
   saml_application_already_exists: msg({
     id: "error.saml_application_already_exists",

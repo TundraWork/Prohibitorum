@@ -7,18 +7,19 @@ import { msg } from "@lingui/core/macro";
  *
  * Both the create form and the detail page's general section edit the same
  * fields, so both need the same answers, and a rule written twice is a rule
- * that ends up disagreeing with itself. These are the client's only check on
- * any of them: the hostname is stored as given.
+ * that ends up disagreeing with itself. The server checks the hostname by the
+ * same rule (`CanonicalForwardAuthHost`); this copy lets the form explain a
+ * refusal before anything is sent.
  */
 
 /**
  * A hostname, as Traefik would write it in a router rule.
  *
- * The server does not validate this at all, and the value becomes the app's
- * public identity — the cookie's scope, the `Host()` matcher — so a scheme or a
- * port that leaked into it would silently protect nothing. Every label is
- * lowercase and may not start or end with a hyphen, which is what a DNS name
- * looks like once the resolver has finished with it.
+ * The value becomes the app's public identity — the cookie's scope, the
+ * `Host()` matcher — so a scheme or a port that leaked into it would silently
+ * protect nothing. Every label is lowercase and may not start or end with a
+ * hyphen, which is what a DNS name looks like once the resolver has finished
+ * with it.
  */
 const hostPattern =
   /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;

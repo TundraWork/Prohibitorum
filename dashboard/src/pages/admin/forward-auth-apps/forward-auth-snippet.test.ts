@@ -146,4 +146,17 @@ describe("forward-auth snippet", () => {
     expect(manual).toContain("trustedIPs");
     expect(snippet()).not.toContain("trustedIPs");
   });
+
+  it("writes nothing for a host that is not a hostname", () => {
+    // The host goes into a Traefik rule and YAML keys unescaped; a backtick or
+    // a line break would add a route of its own.
+    for (const bad of [
+      "x.example.com`) || Host(`other.example.com",
+      "x.example.com\n    evil:",
+      "X.example.com",
+      "x.example.com:443",
+    ]) {
+      expect(forwardAuthSnippet({ baseUrl: origin, host: bad })).toBeNull();
+    }
+  });
 });

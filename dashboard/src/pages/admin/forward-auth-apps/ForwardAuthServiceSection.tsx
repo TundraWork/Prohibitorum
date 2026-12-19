@@ -69,9 +69,13 @@ export function ForwardAuthServiceSection({ app }: { app: ForwardAuthApp }) {
       } catch (error) {
         if (isCancellation(error)) return;
         applyServerError(form, error, {
-          // A hostname another application already claims arrives as the same
-          // duplicate code, and the host is the field it is about.
-          codes: { oidc_client_already_exists: "host", bad_request: "host" },
+          // A hostname another application already uses, and one the server
+          // does not accept, are both about the host.
+          codes: {
+            forward_auth_host_taken: "host",
+            invalid_forward_auth_host: "host",
+            bad_request: "host",
+          },
           locations: {},
         });
       }

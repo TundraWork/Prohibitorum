@@ -145,6 +145,11 @@ func (s *Server) handleGetForwardAuthApp(ctx context.Context, in *getForwardAuth
 
 // ----- POST /forward-auth-apps (raw) -----------------------------------------
 
+// forwardAuthHostUniqueIndex keeps one forward-auth application per host
+// (db/migrations/018_forward_auth.sql); hosts are stored canonical, so it also
+// refuses another spelling of a taken name.
+const forwardAuthHostUniqueIndex = "oidc_client_forward_auth_host_uq"
+
 type createForwardAuthAppBody struct {
 	AccessRestricted bool   `json:"accessRestricted"`
 	ClientID         string `json:"clientId"`
@@ -176,6 +181,11 @@ func (s *Server) handleCreateForwardAuthAppHTTP(w http.ResponseWriter, r *http.R
 		writeAuthErr(w, authn.ErrBadRequest())
 		return
 	}
+	host, ok := oidc.CanonicalForwardAuthHost(body.Host)
+	if !ok {
+		writeAuthErr(w, authn.ErrInvalidForwardAuthHost())
+		return
+	}
 
 	tx, err := s.dbPool.Begin(r.Context())
 	if err != nil {
@@ -184,8 +194,12 @@ func (s *Server) handleCreateForwardAuthAppHTTP(w http.ResponseWriter, r *http.R
 	}
 	defer tx.Rollback(r.Context()) //nolint:errcheck
 	qtx := s.queries.WithTx(tx)
-	c, err := oidc.RegisterForwardAuthApp(r.Context(), qtx, body.ClientID, body.Host, body.DisplayName)
+	c, err := oidc.RegisterForwardAuthApp(r.Context(), qtx, body.ClientID, host, body.DisplayName)
 	if err != nil {
+		if uniqueViolationConstraint(err) == forwardAuthHostUniqueIndex {
+			writeAuthErr(w, authn.ErrForwardAuthHostTaken())
+			return
+		}
 		if isUniqueViolation(err) {
 			writeAuthErr(w, authn.ErrClientAlreadyExists())
 			return
@@ -210,13 +224,13 @@ func (s *Server) handleCreateForwardAuthAppHTTP(w http.ResponseWriter, r *http.R
 		AccountID: faActorID(r.Context()),
 		Factor:    audit.FactorOIDCClient,
 		Event:     audit.EventRegister,
-		Detail:    map[string]any{"client_id": body.ClientID, "forward_auth": true, "host": body.Host},
+		Detail:    map[string]any{"client_id": body.ClientID, "forward_auth": true, "host": host},
 	})
 
 	// c is the full OidcClient returned by InsertOIDCClient (before the FA
 	// flag/host update is applied by RegisterForwardAuthApp's SetForwardAuthConfig
 	// call). Build the view from the committed create-time values.
-	view := forwardAuthAppView(c.ClientID, c.DisplayName, pgtype.Text{String: body.Host, Valid: true}, body.AccessRestricted, c.Disabled, c.CreatedAt, oidc.PrincipalSourceUsername)
+	view := forwardAuthAppView(c.ClientID, c.DisplayName, pgtype.Text{String: host, Valid: true}, body.AccessRestricted, c.Disabled, c.CreatedAt, oidc.PrincipalSourceUsername)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(view)
@@ -244,6 +258,11 @@ func (s *Server) handleUpdateForwardAuthAppHTTP(w http.ResponseWriter, r *http.R
 		writeAuthErr(w, authn.ErrBadRequest())
 		return
 	}
+	host, ok := oidc.CanonicalForwardAuthHost(body.Host)
+	if !ok {
+		writeAuthErr(w, authn.ErrInvalidForwardAuthHost())
+		return
+	}
 
 	if err := s.authorizeApplicationManager(r.Context(), oidcApplicationRef(clientID, true)); err != nil {
 		writeAuthErr(w, err)
@@ -253,12 +272,16 @@ func (s *Server) handleUpdateForwardAuthAppHTTP(w http.ResponseWriter, r *http.R
 	row, err := s.queries.UpdateForwardAuthApp(r.Context(), db.UpdateForwardAuthAppParams{
 		ClientID:        clientID,
 		DisplayName:     body.DisplayName,
-		RedirectUris:    []string{oidc.ForwardAuthCallbackURI(body.Host)},
-		ForwardAuthHost: pgtype.Text{String: body.Host, Valid: true},
+		RedirectUris:    []string{oidc.ForwardAuthCallbackURI(host)},
+		ForwardAuthHost: pgtype.Text{String: host, Valid: true},
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeAuthErr(w, authn.ErrClientNotFound())
+			return
+		}
+		if uniqueViolationConstraint(err) == forwardAuthHostUniqueIndex {
+			writeAuthErr(w, authn.ErrForwardAuthHostTaken())
 			return
 		}
 		if isUniqueViolation(err) {
@@ -273,7 +296,7 @@ func (s *Server) handleUpdateForwardAuthAppHTTP(w http.ResponseWriter, r *http.R
 		AccountID: faActorID(r.Context()),
 		Factor:    audit.FactorOIDCClient,
 		Event:     audit.EventUpdate,
-		Detail:    map[string]any{"client_id": clientID, "forward_auth": true, "host": body.Host},
+		Detail:    map[string]any{"client_id": clientID, "forward_auth": true, "host": host},
 	})
 
 	view := forwardAuthAppView(row.ClientID, row.DisplayName, row.ForwardAuthHost, row.AccessRestricted, row.Disabled, row.CreatedAt, row.PrincipalSource)

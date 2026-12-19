@@ -107,6 +107,8 @@ func init() {
 		{Code: "federation_invite_provider_mismatch", Status: http.StatusConflict, LocaleKey: "errors.federation_invite_provider_mismatch", DiagnosticKind: "federation", DetailKeys: map[string]struct{}{"federation": {}, "federationName": {}}},
 		{Code: "upstream_idp_link_only", Status: http.StatusBadRequest, LocaleKey: "errors.upstream_idp_link_only", DiagnosticKind: "federation", DetailKeys: map[string]struct{}{"expectedUpstreamIdpSlug": {}}},
 		{Code: "oidc_client_already_exists", Status: http.StatusConflict, LocaleKey: "errors.oidc_client_already_exists", DiagnosticKind: "validation"},
+		{Code: "forward_auth_host_taken", Status: http.StatusConflict, LocaleKey: "errors.forward_auth_host_taken", DiagnosticKind: "validation"},
+		{Code: "invalid_forward_auth_host", Status: http.StatusBadRequest, LocaleKey: "errors.invalid_forward_auth_host", DiagnosticKind: "validation"},
 		{Code: "upstream_idp_already_exists", Status: http.StatusConflict, LocaleKey: "errors.upstream_idp_already_exists", DiagnosticKind: "validation"},
 		{Code: "saml_application_already_exists", Status: http.StatusConflict, LocaleKey: "errors.saml_application_already_exists", DiagnosticKind: "validation"},
 		{Code: "group_not_found", Status: http.StatusNotFound, LocaleKey: "errors.group_not_found", DiagnosticKind: "resource"},
@@ -352,6 +354,18 @@ func ErrInvalidNickname() *AuthError {
 
 func ErrInvalidDisplayName() *AuthError {
 	return newErr(http.StatusBadRequest, "invalid_display_name", "显示名长度必须为 1-128 字符且不含控制字符")
+}
+
+// ErrInvalidForwardAuthHost is a forward-auth application host that is not a
+// lowercase DNS name (oidc.CanonicalForwardAuthHost).
+func ErrInvalidForwardAuthHost() *AuthError {
+	return newErr(http.StatusBadRequest, "invalid_forward_auth_host", "主机名必须是不含协议和端口的域名，例如 app.example.com")
+}
+
+// ErrForwardAuthHostTaken is a forward-auth host another application already
+// uses.
+func ErrForwardAuthHostTaken() *AuthError {
+	return newErr(http.StatusConflict, "forward_auth_host_taken", "该主机名已被其他 forward-auth 应用使用")
 }
 
 func ErrUsernameImmutable() *AuthError {

@@ -299,7 +299,7 @@ func (s contextReadStore) Get(ctx context.Context, key string) (string, error) {
 
 func contextFixture(t *testing.T) (*Provider, *contextQueries, kv.Store, *url.URL) {
 	t.Helper()
-	host := "app.example:8443"
+	host := "app.example"
 	q := &contextQueries{fakeFAQueries: &fakeFAQueries{faClient: db.GetForwardAuthClientByHostRow{ClientID: "svc"}},
 		client: db.OidcClient{ClientID: "svc", DisplayName: "Application", ForwardAuthEnabled: true,
 			ForwardAuthHost: pgtype.Text{String: host, Valid: true}, RedirectUris: []string{ForwardAuthCallbackURI(host)}}}
@@ -483,7 +483,7 @@ func TestResolveLoginApplication_NamesRegistration(t *testing.T) {
 	p, q, _, u := contextFixture(t)
 	ctx := context.Background()
 	fa, err := p.ResolveLoginApplication(ctx, u.String())
-	if err != nil || fa == nil || fa.Kind != "oidc_client" || fa.ID != "svc" || fa.Host != "app.example:8443" {
+	if err != nil || fa == nil || fa.Kind != "oidc_client" || fa.ID != "svc" || fa.Host != "app.example" {
 		t.Fatalf("forward-auth = %+v, %v", fa, err)
 	}
 
