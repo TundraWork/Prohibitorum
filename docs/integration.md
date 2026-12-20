@@ -129,9 +129,9 @@ RP ─────────────────────────�
 }
 ```
 
-- `sub` is the **stable** account id. Key your local user table on it.
+- `sub` is the **stable** account id unless the application's subject source is `username` or `verified_email`. Key your local user table on it. Deleting an account frees its username for a later account, and an address released by one account can later be verified by another, so with either of those subject sources the application can treat a new account as the earlier user.
 - `attributes` is an opaque, RP-defined map carried verbatim from `account.attributes`; Prohibitorum does not interpret it.
-- `amr` reflects the factors used: `hwk` (WebAuthn), `pwd`+`otp`+`mfa` (password+TOTP), `pat` (a personal access token); a federated sign-in carries the upstream's `amr` when it reports one, else `federated`.
+- `amr` reflects the factors used: `hwk` (WebAuthn), `pwd`+`otp`+`mfa` (password+TOTP), `pat` (a personal access token); a federated sign-in carries the upstream's `amr` when it reports one, else `federated`. Upstream values are passed through unmapped and Prohibitorum does not verify them.
 - `auth_time` is the authentication moment; RPs that requested `max_age=N` must verify `now - auth_time <= N`.
 - **Scope-gated claims.** `username` / `displayName` / `role` / `attributes` emit only under the `profile` scope; `email` / `email_verified` only under `email`, and only when the account has a primary address — the primary is always verified, so `email_verified` is `true` whenever the pair is emitted, and both claims are omitted when no primary is set (oauth2-proxy and Grafana need the account to have a primary); `groups` only under `groups`; `identities` only under an `identity:<slug>` scope (below). Each block appears identically at `/oauth/userinfo`. The OP advertises `openid`, `profile`, `email`, `offline_access`, `groups` and one `identity:<slug>` per enabled provider in `scopes_supported`, and **rejects** any OIDC client whose `allowed_scopes` contains anything else, including an `identity:<slug>` for a provider that does not exist.
 ### Linked provider identities: `identity:<slug>`
@@ -179,6 +179,8 @@ GET https://auth.example.com/api/prohibitorum/require-identity
 - **`prompt=login` + `prompt=none`** is `invalid_request`.
 
 Use these when you need guaranteed-fresh authentication (e.g. before a sensitive operation), then validate the returned `auth_time`.
+
+For a federated account, re-authentication is a new sign-in through its provider. `prompt=login` and `max_age` are not forwarded upstream, so the provider may complete that sign-in from its own session without asking the user again.
 
 ### Choosing the account: `prompt=select_account` / `login_hint` / `id_token_hint`
 
@@ -490,7 +492,7 @@ curl -X POST http://localhost:8080/api/prohibitorum/auth/recovery-code/verify \
 # Session AMR: ["pwd","otp","mfa"]
 ```
 
-The partial token is single-use. Invalid recovery or TOTP input changes no credentials. On success, recovery-code consumption, optional TOTP replacement, and optional recovery-code replacement commit together.
+The partial token is single-use. Invalid recovery or TOTP input changes no credentials. On success, recovery-code consumption, optional TOTP replacement, and optional recovery-code replacement commit together. A recovery-code sign-in ends every earlier session of the account before the new one starts.
 
 When all codes are consumed, the user or an admin calls `/me/recovery-codes/regenerate` after sudo.
 
@@ -735,7 +737,7 @@ The federation handlers carry no IP-keyed rate limits (client IP is untrustworth
 # → 403 { "code": "username_collision" }
 
 # Upstream rejected the user (e.g. ?error=access_denied):
-# → 400 { "code": "upstream_error", "upstreamCode": "access_denied", "upstreamDescription": "..." }
+# → 302 /error?…&federation=<slug> (the upstream description is logged, not shown or audited)
 
 # Invalid return_to:
 curl -i 'http://localhost:8080/api/prohibitorum/auth/federation/google/login?return_to=//evil.example/'
@@ -754,7 +756,7 @@ An admin mints a per-user invite, optionally bound to a specific IdP, and the in
 #    POST /api/prohibitorum/invitations.
 #    Fields:
 #      intent='invite'
-#      template_role='user'
+#      template_role='user'                   -- 'admin' needs a fresh sudo grant
 #      expected_upstream_idp_slug='google'    -- optional; binds to a specific IdP
 #      expires_at = now() + interval '7 days' -- short-lived bearer
 #
@@ -819,8 +821,8 @@ Notes:
 - `account.username` and `display_name` come from the upstream `username_claim`/display-name claims. A missing claim surfaces as a server error (provider misconfiguration); an invalid or already-taken username shows the `invalid_username`/`username_collision` error page with the invite still intact — an admin must resolve the cause.
 - A provider-bound invite must be redeemed through that provider. A provider-less invite lets the invitee choose any enabled `auto_provision` or `invite_only` IdP; `link_only` IdPs never create accounts and are rejected (`link_only_provision_denied`), and invitation creation refuses to bind one at all (`upstream_idp_link_only`).
 - `expected_upstream_idp_slug` is optional. An `intent='invite'` enrollment without it can also be redeemed through the local-credential enrollment flow, and `/start-federation` without `provider` rejects it as `invite_not_federated`.
-- Conversely, a provider-bound invite (i.e. `expected_upstream_idp_slug` set) CANNOT be redeemed via the local-credential enrollment path until the provider identity is verified: both `/enrollments/{token}/register/begin` and `/register/complete` reject with `403 enrollment_federation_required` while no verified snapshot sits on the invite.
-- When the invite requires a local credential (`require_local_credential`, or the bound provider has sign-in off), verification stores the identity snapshot on the invite and returns `{"redirect":"/enroll/<token>"}` (302 for OIDC/Steam callbacks, JSON for the VRChat flow verify) — no account, no session. The invitee then completes with a passkey or password+TOTP; that transaction creates the account, the credential, and the confirmed identity together, consuming the invite only then. The snapshot belongs to the browser that verified it: the callback gives that browser an invite-identity cookie, and the enrollment preview and completion from any other browser treat the invite as unverified (a provider-bound invite then needs verifying again; an unbound one completes without the identity).
+- Conversely, a provider-bound invite (i.e. `expected_upstream_idp_slug` set) CANNOT be redeemed via the local-credential enrollment path until the provider identity is verified: both `/enrollments/{token}/register/begin` and `/register/complete` reject with `403 enrollment_federation_required` while no verified snapshot for this browser sits on the invite.
+- When the invite requires a local credential (`require_local_credential`, or the bound provider has sign-in off), verification stores the identity snapshot on the invite and returns `{"redirect":"/enroll/<token>"}` (302 for OIDC/Steam callbacks, JSON for the VRChat flow verify) — no account, no session. The invitee then completes with a passkey or password+TOTP; that transaction creates the account, the credential, and the confirmed identity together, consuming the invite only then. The snapshot belongs to the browser that verified it: the callback gives that browser an invite-identity cookie, and the enrollment preview and completion from any other browser treat the invite as unverified (a provider-bound invite then needs verifying again; an unbound one completes without the identity). A browser holds one invite verification at a time: verifying a second invite before completing the first means verifying the first again. Snapshots written before migration `061` carry no browser and need verifying again.
 
 ### Listing linked identities
 
@@ -881,6 +883,8 @@ curl -X POST http://localhost:8080/api/prohibitorum/me/identities/17/unlink \
 
 Refuses (`400 last_sign_in_method`) when the identity being removed is the account's *only remaining* sign-in method — the user would be locked out. Enroll a passkey or password+TOTP first.
 
+Unlinking ends the account's other sessions. Unlinking the last identity at a provider also deletes the avatar inherited from it; if that avatar was in use, the account shows none. Addresses verified through the provider stay verified after the identity is unlinked or the provider is deleted; an admin can remove them, and disabling the account is how access ends.
+
 ### What goes into the audit log
 
 | Event | Emitted by | Notes |
@@ -895,6 +899,8 @@ Refuses (`400 last_sign_in_method`) when the identity being removed is the accou
 
 - **Refresh upstream tokens.** Prohibitorum does not store the upstream refresh token. Federated users re-authenticate by hitting `/login` again.
 - **Upstream sign-out propagation.** Logging out of Prohibitorum does not log the user out of the upstream OP. Back-channel logout is not implemented.
+- **Limit trust in a provider's address verification.** An address that an enabled provider reports as verified (through the standard `email` claim) is added to the account as verified without further checks, provided no other account has verified it, and becomes the primary address when the account has none; this applies even when another account holds the same address unverified. Enable only providers whose address verification you trust.
+- **Revoke access on provider disable or delete.** Disabling or deleting a provider stops new sign-ins through it. Sessions, the tokens they issued and personal access tokens already created stay valid until they expire or are revoked; to cut them off, revoke the affected accounts' sessions and tokens.
 
 Custom claim-name overrides (`username_claim` / `display_name_claim` / `email_claim` on `upstream_idp`) are honored end-to-end. Defaults are the OIDC standard names (`preferred_username` / `name` / `email`); override only when the upstream ships claims under non-standard keys (e.g. Microsoft Entra ID's `upn`). `email_verified` speaks only for the standard `email` claim, so an address read through any other `email_claim` counts as unverified: such a provider cannot pass `require_verified_email` or `allowed_domains`, and its addresses are never added to an account as verified. A name is matched against the claim keys as spelled first; when no claim carries that exact name, it is evaluated as a [gjson](https://github.com/tidwall/gjson) path, so a value nested inside another claim is addressable (`avatar.large`, `emails.0.email`). Numbers and booleans at the end of a path become text (`67890`, `true`); objects, arrays and null read as absent.
 
@@ -1040,7 +1046,7 @@ curl -s https://auth.example.com/oauth/userinfo \
 # (profile claims gated by the granted scope; GET or POST both work)
 ```
 
-A bad / expired / revoked token returns `401` + `WWW-Authenticate: Bearer error="invalid_token"`.
+A bad / expired / revoked token returns `401` + `WWW-Authenticate: Bearer error="invalid_token"`, as does one whose grant no longer stands: the policy now denies it, consent was withdrawn on a `require_consent` client, its sign-in session was revoked, or its client is disabled.
 
 ### 4. `/oauth/introspect` (RFC 7662, RP back-end)
 
@@ -1055,7 +1061,7 @@ curl -s -X POST https://auth.example.com/oauth/introspect \
 # { "active": true, "token_type": "access_token", "client_id": "smoke-rp", "sub": "<uuid>", "scope": "...", "exp": ..., "iat": ... }
 ```
 
-A revoked / unknown / foreign-owned token returns `{ "active": false }` with no further detail.
+A revoked / unknown / foreign-owned token returns `{ "active": false }` with no further detail, as does one whose grant no longer stands (policy denial, withdrawn consent, revoked sign-in session).
 
 Introspection covers OAuth access and refresh tokens this OP issued, not session cookies. Public clients cannot introspect: a public (`none`-auth) client calling `/oauth/introspect` gets `invalid_client` (401), per RFC 7662 §2.1. A public client may still `/oauth/revoke` its own tokens.
 
@@ -1071,7 +1077,7 @@ curl -s -X POST https://auth.example.com/oauth/token \
 # and a re-issued id_token. The OLD refresh_token is now invalid.
 ```
 
-**Rotation + reuse detection:** each refresh rotates the token. Replaying a **superseded** refresh token is treated as compromise — it returns `400 invalid_grant` AND revokes the whole family, so even the current (rotated) token is immediately dead. The grant also re-checks the account and rejects if it was disabled (`invalid_grant`).
+**Rotation + reuse detection:** each refresh rotates the token. Replaying a **superseded** refresh token is treated as compromise — it returns `400 invalid_grant` AND revokes the whole family, so even the current (rotated) token is immediately dead. The grant also re-checks the account, its sign-in session, the access policy, consent (for `require_consent` clients) and the client instance, and rejects with `invalid_grant` when any of them no longer stands.
 
 **Scopes taken off the client:** each refresh serves only the part of the grant the client is still allowed. A scope removed from the application's allowed scopes is left out of the refreshed tokens and the response's `scope`, and `/oauth/userinfo` and `/oauth/introspect` leave it out of tokens issued before the change. Adding the scope back restores it to existing grants. Once `openid` or `offline_access` is no longer allowed, the refresh is refused with `invalid_grant` and the family is revoked; start a new authorization.
 
@@ -1121,14 +1127,14 @@ OP endpoints are rate-limited on **identity**, not client IP (client IP is untru
 | `fail` | `code_replay` | an authorization code replayed |
 | `revoke` | `revoked` | `/oauth/revoke` (access or refresh) |
 
-(plus failure reasons such as `client_auth_failed` / `pkce_failed` / `redirect_uri_mismatch` / `session_revoked` on the respective error paths).
+(plus failure reasons such as `client_auth_failed` / `pkce_failed` / `redirect_uri_mismatch` / `session_revoked` / `consent_withdrawn` / `client_replaced` on the respective error paths).
 
 ## Logout
 
 Three coordinated paths:
 
 1. **RP logout (OIDC)**: clear the RP's own session, then 302 to `https://auth.example.com/oidc/logout?id_token_hint=...&post_logout_redirect_uri=https://rp.example.com/`. The `post_logout_redirect_uri` must match a value in `oidc_client.post_logout_redirect_uris`. The Prohibitorum session the hint's `sid` names is revoked when this browser holds it, so that account is signed out; other accounts signed in on the same browser stay signed in. The browser is then bounced back.
-2. **Prohibitorum-initiated logout**: the user signs out of the Prohibitorum dashboard; Prohibitorum revokes that account's session (other accounts signed in on the same browser stay signed in, unless the user signs out of all of them at once). The RP's session continues until it detects the user is gone: the next refresh-token grant tied to that session fails with `invalid_grant`.
+2. **Prohibitorum-initiated logout**: the user signs out of the Prohibitorum dashboard; Prohibitorum revokes that account's session (other accounts signed in on the same browser stay signed in, unless the user signs out of all of them at once). The RP's session continues until it detects the user is gone: the next refresh-token grant tied to that session fails with `invalid_grant`, and the session's access tokens are refused at `/oauth/userinfo` and reported inactive by `/oauth/introspect`; a resource server that verifies tokens locally accepts them until `exp`.
 3. **SAML SLO (Pattern B)**: a signed `LogoutRequest` to `/saml/slo` revokes the bound Prohibitorum session and returns a signed `LogoutResponse`. This is **IdP-local** — it does NOT propagate a front-channel logout to the user's other SPs (coordinated multi-SP sign-out is not implemented). See Pattern B → "Single Logout (SLO)".
 
 ## What Prohibitorum does NOT do for you

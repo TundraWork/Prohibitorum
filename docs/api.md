@@ -161,7 +161,7 @@ Rules are a version-1 closed AST. `all` / `any` use non-empty `children`; `not` 
 
 Unknown fields and values are rejected. Maximums are 8 levels of nesting, 64 total nodes, and 32 children per combinator. The workspace's `providers` list is the authoring catalog; it includes known provider slugs so existing verified-connection facts remain expressible even if a provider is disabled or invite-only.
 
-Account search and rule preview are paginated as `{"items":[...],"nextCursor":"opaque-or-empty"}` with optional `limit` and `cursor`. Preview items use `{account, matched}`; explanations use `{account, explanation}` where an explanation contains only `path`, `label`, `result`, and nested `children`, never raw identity facts. Global group definitions and manual decisions use the admin-only `/groups` routes. `GET /groups` is the exception: every signed-in account may call it, and it returns a complete array containing the admin's full directory or the non-admin caller's current memberships without rule documents.
+Account search and rule preview are paginated as `{"items":[...],"nextCursor":"opaque-or-empty"}` with optional `limit` and `cursor`. Preview items use `{account, matched}`; explanations use `{account, explanation}` where an explanation contains only `path`, `label`, `result`, and nested `children`, never raw identity facts. Preview and explanation evaluate every active account, administrators included, so an assigned manager who probes with chosen rules can learn which sign-in methods, providers and avatar kinds any account has. Global group definitions and manual decisions use the admin-only `/groups` routes. `GET /groups` is the exception: every signed-in account may call it, and it returns a complete array containing the admin's full directory or the non-admin caller's current memberships without rule documents.
 
 Stable policy errors include `group_slug_conflict` (409), `group_not_found` (404), `permission_denied` (403), and `invalid_group_rule` (400). The latter supplies only `{"path":"...","reason":"..."}` in its error details. Normal API errors use the public envelope `{code, details?, requestId}`.
 
@@ -197,8 +197,8 @@ For each of `oidc-client --client-id`, `forward-auth-app --client-id`, and `saml
 | POST | `/api/prohibitorum/identity-providers` | 🔓 | Create a provider with `protocol` (`oidc`, `steam`, or `vrchat`), provider-specific `config`, optional sealed material, a mode, and the `allowSignIn` switch (default: on for every protocol except VRChat, which starts off). `auto_provision` requires sign-in on. |
 | PUT | `/api/prohibitorum/identity-providers/{slug}` | 🔐 | Replace mutable display name, mode, `allowSignIn`, and provider-specific config without replacing sealed material. Omitting `allowSignIn` keeps its stored value. |
 | POST | `/api/prohibitorum/identity-providers/rotate-secret` | 🔓 | Replace and seal OIDC/Steam secret material, including a secret stored for later use by a public OIDC client. |
-| POST | `/api/prohibitorum/identity-providers/set-disabled` | 🔓 | Reversibly hide a provider from sign-in and block all new flows. |
-| POST | `/api/prohibitorum/identity-providers/delete` | 🔐 | Hard-delete a provider and its linked `account_identity` rows. |
+| POST | `/api/prohibitorum/identity-providers/set-disabled` | 🔓 | Reversibly hide a provider from sign-in and block all new flows. Sessions, tokens and personal access tokens already issued through it stay valid until they expire or are revoked. |
+| POST | `/api/prohibitorum/identity-providers/delete` | 🔐 | Hard-delete a provider and its linked `account_identity` rows. Sessions, tokens and personal access tokens already issued through it stay valid until they expire or are revoked, and addresses it verified stay verified. |
 | POST | `/api/prohibitorum/identity-providers/{slug}/operator-session/start` | 🔓 | VRChat only. Transient Basic-auth login; returns a bounded 2FA challenge when required. Credentials are not retained. |
 | POST | `/api/prohibitorum/identity-providers/{slug}/operator-session/verify` | 🔓 | VRChat only. Verify the challenge with an allowlisted 2FA method/code, seal the resulting cookie jar, and mark the provider ready. |
 | POST | `/api/prohibitorum/identity-providers/{slug}/operator-session/validate` | 🔓 | VRChat only. Validate the sealed operator session without accepting credentials. The request carries no body. |
@@ -216,13 +216,15 @@ the browser-bound flow API as profile proof:
 | POST | `/api/prohibitorum/auth/federation/-/flows/{flow}/verify` | Verify profile ownership. An invitation that requires a local credential returns `{"redirect":"/enroll/{token}"}` and sets no session cookie; authenticated linking returns `/security` without replacing the current session. |
 | GET | `/verify/vrchat/{proof}` | Public ownership-proof explanation page; visiting it performs no account action. |
 | GET | `/api/prohibitorum/enrollments/{token}` | Public-safe enrollment preview. See the shapes below. |
+| POST | `/api/prohibitorum/enrollments/{token}/start-federation` | Same-origin JSON `{"provider","returnTo"}`; answers `{"redirect"}` to the provider and sets the federation-state cookie. Not routed for `GET`; a cross-site POST is refused. See `integration.md`, "Invite redemption". |
 | POST | `/api/prohibitorum/enrollments/{token}/register/begin` | Begin the authoritative local WebAuthn registration or replacement ceremony. |
 | POST | `/api/prohibitorum/enrollments/{token}/register/complete` | Atomically create/register or replace credentials. This is the first point that may issue a session for a proof-backed flow. |
 
 An invitation preview carries
 `{"intent":"invite","expiresAt":"<timestamp>","requireLocalCredential":<bool>,"verifiedIdentity":{"providerSlug","providerDisplayName","displayName"},"allowedMethods":[...]}`;
 `verifiedIdentity` appears once the invitee has verified with the bound
-provider and that provider is still usable, and `requireLocalCredential` is
+provider in this browser and that provider is still usable (other browsers
+see the invitation as not yet verified), and `requireLocalCredential` is
 true when the invitation demands it or the bound provider has sign-in off. A
 reset preview is
 `{"intent":"reset","target":{"username":"<username>","displayName":"<display name>"},"expiresAt":"<timestamp>"}`,
@@ -314,7 +316,7 @@ An instance that never saved one gets the default above (`source: "none"`, `card
 | DELETE | `/api/prohibitorum/admin/settings/login-appearance/unsplash-key` | 🔓 | → 204, also when no key was saved. 409 `unsplash_key_in_use` while the saved source is `unsplash`. Audit reason `unsplash_key_removed`. |
 | DELETE | `/api/prohibitorum/admin/settings/login-appearance/pixabay-key` | 🔓 | → 204, also when no key was saved. 409 `pixabay_key_in_use` while the saved source is `pixabay`. Audit reason `pixabay_key_removed`. |
 | GET | `/api/prohibitorum/admin/settings/login-appearance/wallpaper` | 🔓 | The settings preview's pictures for draft parameters, in the same `{source, pictures}` shape: `?source=bing&market=…` (always with the caption), `?source=unsplash&query=…` or `?source=pixabay&query=…&lang=…` (with the saved key). 400 `bad_request` for a value the appearance would refuse; 400 `unsplash_key_required` / `pixabay_key_required` with no saved key; 503 `wallpaper_unavailable` when the upstream fails. |
-| POST | `/api/prohibitorum/admin/settings/login-images` | 🔓 | Raw PNG, JPEG or WebP bytes, ≤ 5 MiB, each side 1–10000 px; stored and served unmodified. 201 `{id, url, etag}`. 400 `avatar_too_large` / `avatar_invalid_image`; 409 `login_images_full` at 10 images. Audit reason `login_image_added` with `imageId`. |
+| POST | `/api/prohibitorum/admin/settings/login-images` | 🔓 | Raw PNG, JPEG or WebP bytes, ≤ 5 MiB, each side 1–10000 px and at most 25 megapixels in total; stored and served unmodified. 201 `{id, url, etag}`. 400 `avatar_too_large` / `avatar_invalid_image`; 409 `login_images_full` at 10 images. Audit reason `login_image_added` with `imageId`. |
 | DELETE | `/api/prohibitorum/admin/settings/login-images/{id}` | 🔓 | → 204. 404 `login_image_not_found`. Removing the last image is allowed while the source is `images`; the page then shows its own background. Audit reason `login_image_removed` with `imageId`. |
 | PUT | `/api/prohibitorum/admin/settings/maintenance` | 🔓 | Body `{"maintenanceMode": <bool>, "maintenanceMessages": {"en": "…", "zh": "…"}, "maintenanceDefaultLocale": "en"|"zh"}` → 204. One notice per UI language, each ≤500 characters; empty texts mean "no notice in that language" and are dropped; `maintenanceMessages` may be omitted or `{}` (clears the notices). 400 `bad_request` for a malformed body, an unknown language key, an unknown or missing `maintenanceDefaultLocale`, or an over-long notice; 400 `maintenance_default_notice_required` when any language has a notice but the default language does not. Audit reason `maintenance_enabled` / `maintenance_disabled` with `defaultLocale`. While maintenance is on, non-admin accounts are refused on the protocol back channel too: `/oauth/token` (authorization-code and refresh grants), `/oauth/userinfo` and `/oauth/introspect` answer `503 temporarily_unavailable` for a non-admin account's code or token, audited with reason `maintenance`. The refusal revokes nothing, so the same refresh token works again once maintenance ends. Access and ID tokens already issued stay valid until they expire wherever they are verified locally against the JWKS. `/oauth/revoke` keeps working. |
 
@@ -380,10 +382,10 @@ In this section 🔓 means an active session of any user; the routes act on the 
 | Method | Path | Gate | Notes |
 |--------|------|------|-------|
 | GET | `/api/prohibitorum/me/avatar` | 🔓 | `{activeSource, sources}`. `activeSource` is `user`, `upstream:<slug>` or `none`; an account that never had an avatar reports `none`. `sources` lists the stored avatars, the upload first and then the upstreams by source key, each as `{source, label?, url}`: `label` is the upstream's display name and is omitted for the upload, `url` is the preview address. An upstream that has not supplied a picture is not listed. Empty account: `sources: []`. |
-| PUT | `/api/prohibitorum/me/avatar` | 🔓 | Raw image bytes, ≤ 5 MiB, re-encoded to WebP and stored as `user`. The upload takes effect only if the user has never picked an avatar; otherwise the current choice stays. 204. 400 `avatar_too_large` / `avatar_invalid_image`. Audit reason `avatar_upload` with `activated`. |
+| PUT | `/api/prohibitorum/me/avatar` | 🔓 | Raw image bytes, ≤ 5 MiB, at most 10000 px on a side and 25 megapixels in total, re-encoded to WebP and stored as `user`. The upload takes effect only if the user has never picked an avatar; otherwise the current choice stays. 204. 400 `avatar_too_large` / `avatar_invalid_image`. Audit reason `avatar_upload` with `activated`. |
 | PUT | `/api/prohibitorum/me/avatar/selection` | 🔓 | Body `{"source": "user" \| "none" \| "upstream:<slug>"}`. Makes that source the active avatar and records that the user has picked one. 204. 400 `avatar_source_unavailable` when the source has no stored image. |
 | DELETE | `/api/prohibitorum/me/avatar` | 🔓 | Deletes the upload. If it was in effect, the first stored upstream avatar takes its place, or `none` when there is none. This does not count as a pick. 204. |
-| GET | `/avatar/{subject}` | public | Serves the active avatar, or the source given by `?source=`, with an `ETag`; 404 when there is none or the account is disabled. |
+| GET | `/avatar/{subject}` | public | Serves the active avatar with an `ETag`; 404 when there is none or the account is disabled. `?source=` serves a stored source only to a browser signed in to that account; any other caller gets 404, as for a source that does not exist. |
 
 Upstream avatars are fetched while a sign-in, a connection or an invitation registration through that upstream completes, so the picture is stored by the time the browser is redirected. If the upstream hands out the same picture URL as last time, nothing is downloaded. A failed or timed-out fetch (10 seconds) is logged and does not stop the sign-in; the stored avatar stays and the next sign-in tries again. If the upstream gives no picture URL, the stored avatar is kept. An OIDC provider whose config carries `authenticateAvatarFetch: true` sends the sign-in's access token as `Authorization: Bearer …` on that picture fetch, to whatever avatar URL the provider returned — the setting is the operator's explicit instruction to send the token. Go's client drops the header if a redirect changes host; a provider without the setting (or without an access token, as the implicit flow) fetches anonymously.
 
@@ -513,7 +515,7 @@ Two more cookies come with sign-in:
 | `prohibitorum_browser` | a random value naming this browser to the sign-in throttle; the server keeps its SHA-256 for each account that signed in here | `Max-Age` 400 days, refreshed at each sign-in |
 | `prohibitorum_pairing` | the secret of a device pairing this browser started; `/auth/devices/pair/status` and `/complete` find the pairing by it | the pairing's 5 minutes; cleared when the pairing is redeemed |
 
-`prohibitorum_browser` is `SameSite=Lax`, `prohibitorum_pairing` `SameSite=Strict`; both `HttpOnly`, `Path=/`, no `Domain`. Neither signs anything in on its own.
+`prohibitorum_browser` is `SameSite=Lax`, `prohibitorum_pairing` `SameSite=Strict`; both `HttpOnly`, `Path=/`, no `Domain`. Neither signs anything in on its own. A browser holds one pairing at a time: starting a second pairing page replaces the cookie, and the first page can no longer complete.
 
 ### Choosing the account a request acts as
 
@@ -650,8 +652,7 @@ five-minute lifetime.
 - Forward auth: the /oauth/authorize URL must match a registered, enabled
   forward-auth client, its exact callback URI, and a live gateway state with
   the same client, original host and S256 verifier. The label is the
-  registered display name, or the registered host (including port) when the
-  name is empty.
+  registered display name, or the registered host when the name is empty.
 - Ordinary OIDC: the /oauth/authorize URL's client must be registered and
   enabled with the exact redirect_uri among its registered list. The label is
   the client's display name, or the host of the request's own redirect_uri
@@ -692,8 +693,9 @@ with the flow's `return_to`, which the page resolves through this endpoint.
 | GET | `/api/prohibitorum/forward-auth/verify` | — | Traefik ForwardAuth target. See below for response semantics. |
 
 **Browser (cookie) flow** — no `X-Prohibitorum-PAT` header present:
-- `200` + `Remote-*` identity headers: valid forward-auth cookie + live access check passed.
-- `302` to login: no valid cookie — browser is redirected into the Prohibitorum OIDC login flow.
+- `200` + `Remote-*` identity headers: valid forward-auth cookie + live access check passed. A cookie is valid only while the Prohibitorum session it came from is not revoked, and only for the application instance and host it was issued for.
+- `302` to login: no valid cookie — browser is redirected into the Prohibitorum OIDC login flow. The response also sets a host-only login-binding cookie (`__Host-prohibitorum_forward_auth_login` in HTTPS deployments); the callback completes only in the browser that holds it.
+- `503`: the session behind the cookie could not be checked, or maintenance mode blocks the account.
 - `400`: a request bound for login carries an `X-Forwarded-Uri` that is not empty and does not start with `/`, usually a proxy misconfiguration.
 - `403`: `X-Forwarded-Host` is not a registered forward-auth service.
 
@@ -736,14 +738,16 @@ authenticator set, replaced or removed, recovery codes replaced, an identity
 unlinked — ends every other session of the account once it is saved, and
 signing in with a recovery code ends every earlier one. `POST
 /me/sessions/revoke-others` does the same on request, without sudo, and
-answers `{"revoked": <count>}`. What a session signed in to ends with it: its
+answers `{"revoked": <count>}`; called with a personal access token, which
+has no session of its own, it ends every session of the account. What a session signed in to ends with it: its
 forward-auth sessions, access tokens and refresh tokens. Personal access
 tokens are not affected.
 
 ### Which actions need sudo
 
-Sudo protects writes to this site's credentials and keys, and irreversible
-operations with serious impact. Everything else is checked only for the
+Sudo protects writes to this site's credentials and keys, irreversible
+operations with serious impact, and writes that grant a role or hand an
+identity to another account. Everything else is checked only for the
 caller's session and role. Without a grant these return
 `401 {"code":"sudo_required"}` and change nothing:
 
@@ -790,7 +794,7 @@ OIDC provider config requires the issuer, client, scopes, claim and network sett
 | endpoints | Object with authorization, token, userinfo and jwks, each an absolute URL or null. In discovery mode null uses metadata and a URL overrides it. Manual requires authorization/token/jwks; null userinfo skips that request. Empty strings are rejected. |
 | tokenAuthMethod | discovery, client_secret_basic, client_secret_post or none. discovery is only valid with discovery mode; it selects basic before post, defaults to basic when metadata omits supported methods, and rejects unsupported-only metadata. |
 | pkceMethod | S256 or off. Public clients (none) require S256. Off omits the challenge, method and verifier; nonce and state remain, and the nonce of the ID token from the token endpoint is then what binds the code to the sign-in: off is rejected with a JWKS endpoint of `none` or without `openid` in scopes, and a token response without an `id_token` fails instead of falling back to UserInfo. |
-| responseType | Optional: code (the default, also when the field is absent), id_token or `id_token token`. code runs the authorization-code flow. id_token sends `response_type=id_token` with a nonce and no PKCE, and signs in from the verified ID token alone: no token request, no access token and no UserInfo. `id_token token` sends that response type, so the fragment also carries an access token: the ID token must carry an `at_hash` and the pair must match (a missing or mismatched hash is refused), the token is kept in callback memory only, and it is used for one UserInfo request when the ID token has no picture (plus the authenticated avatar fetch). The identity itself still comes from the verified ID token. Both implicit values require `openid` in scopes and are rejected with a JWKS endpoint of `none`. The upstream client must allow that response type. |
+| responseType | Optional: code (the default, also when the field is absent), id_token or `id_token token`. code runs the authorization-code flow. id_token sends `response_type=id_token` with a nonce and no PKCE, and signs in from the verified ID token alone: no token request, no access token and no UserInfo. `id_token token` sends that response type, so the fragment also carries an access token: the ID token must carry an `at_hash` and the pair must match (a missing or mismatched hash is refused), the token reaches the server in the relayed callback query string (see [`integration.md`](./integration.md#sign-in-response-id-token-only-implicit-flow)) and is then kept in callback memory only, and it is used for one UserInfo request when the ID token has no picture (plus the authenticated avatar fetch). The identity itself still comes from the verified ID token. Both implicit values require `openid` in scopes and are rejected with a JWKS endpoint of `none`. The upstream client must allow that response type. |
 
 Claim names (username/displayName/email/picture/subject) are matched against the claim keys as spelled first; when no claim carries that exact name, the name is evaluated as a [gjson](https://github.com/tidwall/gjson) path, so nested values are addressable (`avatar.large`, `emails.0.email`). For the profile fields a path ending on a number or boolean yields its text; one ending on an object, array or null reads as absent. The subject claim only accepts a string or an exact integer — booleans and floats are rejected.
 

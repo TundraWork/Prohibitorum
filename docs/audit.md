@@ -46,8 +46,8 @@ Known operational caveats:
 | Per-row salt embedded in PHC | ✅ | argon2id PHC format; salt visible in the stored hash |
 | `password_changed_at` distinct from `updated_at` | ✅ | written by `handle_me_password.go` on every set |
 | Configurable params (`PasswordHashParams`) with re-hash on verify | ✅ | configx defaults `m=65536KiB, t=3, p=1` (OWASP current); re-hash branch in `pkg/credential/password.Verify` unit-tested |
-| Persistent failed-attempt counter (cross-restart) | ✅ | `auth_throttle (account_id, factor='totp')` |
-| Verify endpoint with throttle enforcement | ✅ | `/auth/password/begin` + `/auth/totp/verify`; lockout via sudo path; 429 + Retry-After |
+| Persistent failed-attempt counter (cross-restart) | ✅ | `auth_throttle (account_id, factor='password', bucket)`; a browser the account signed in on has its own bucket |
+| Verify endpoint with throttle enforcement | ✅ | `/auth/password/begin` + `/auth/totp/verify`; each attempt is reserved before the check; a lock reads as `401 bad_credentials` at password begin and `429` + Retry-After at the TOTP / recovery-code step |
 | Username-enumeration defense (dummy argon2id verify on missing account) | ✅ | `pkg/credential/password.VerifyAgainstDummy` runs argon2id at store's current params; unit-tested in `handle_auth_password_test.go`. Params-upgrade timing-variance caveat documented on the function — old rows take longer until next rehash |
 | Disabled-account rejected at `/auth/password/begin` after dummy verify | ✅ | `handle_auth_password.go`; unit-tested |
 | Breach-corpus check (k-anonymity-style) on set | ⚠️ deferred | NIST §5.1.1.2 SHALL gap; viable approaches (HIBP k-anonymity + static blocklist) named |
@@ -172,7 +172,7 @@ Known operational caveats:
 | ID token `amr` / `acr` claims | ✅ | `amr` from `session.amr` (WebAuthn → `["hwk"]`); `["pat"]` for a personal access token, which has no session and no `acr`. `acr` is emitted when present on the session (reserved/sparse today) |
 | ID token `azp` when `aud` is multi-valued | ✅ | single-client → `aud` single-valued, `azp` not emitted |
 | ID token `at_hash` (defense in depth) | ✅ | left-half SHA-256 of the access token |
-| `sid` claim sourced from `session.id` | ✅ | omitted for a personal access token sign-in, which has no session; `/oidc/logout` revokes exactly that `sid`'s session (`/me` → 401) |
+| `sid` claim sourced from `session.id` | ✅ | omitted for a personal access token sign-in, which has no session; `/oidc/logout` revokes exactly that `sid`'s session when the requesting browser holds it (`/me` → 401) |
 | RFC 9068 access token `typ: at+jwt` | ✅ | the access token's JOSE `typ` is `at+jwt` |
 | RFC 9068 required claims (`iss`, `sub`, `aud`, `exp`, `iat`, `jti`, `client_id`, `scope`) | ✅ | `jti` present; `client_id`/`sub`/`scope` confirmed via introspection |
 | `jti` revocation via denylist | ✅ | revoking an access token → introspect `active:false` + a `revoked_jti` row |
@@ -250,7 +250,7 @@ Handlers are `IdP` methods in `pkg/protocol/saml`; routes mounted in `pkg/server
 | **HTTP-Redirect query parsed once** (the signed octet string and the processed XML/RelayState come from the same params) | ✅ unit | `authnreq.go` `parseRedirectQuery`; a repeated binding param is rejected for AuthnRequest and LogoutRequest, compared by decoded name however the name is spelled (e.g. `SAML%52equest`), and a lone encoded name counts as that param, so the signature must cover it (tests in `authnreq_test.go`, `slo_test.go`). A param name, or a binding param value, that does not percent-decode is rejected too (not unit-tested) |
 | **ACS open-redirect guard** (only DB-registered ACS locations) | ✅ | bad/unregistered ACS → reject; unknown SP → direct error, never a redirect |
 | **AuthnRequest `ID` required (NCName)** | ✅ unit | missing/invalid request `ID` rejected (unit) |
-| `IsPassive` honored → `NoPassive` Response | ✅ | `ForceAuthn`+`IsPassive` (with session; IsPassive wins) → `NoPassive` status Response, no assertion. The no-session+`IsPassive` path is unit-tested only (`sso_test.go`) |
+| `IsPassive` honored → `NoPassive` Response | ✅ | `ForceAuthn`+`IsPassive` (with session; IsPassive wins) → `NoPassive` status Response, no assertion. `IsPassive` from an account that has not consented to the SP also answers `NoPassive`, since the consent page cannot be shown. The no-session+`IsPassive` path is unit-tested only (`sso_test.go`) |
 | POST-binding AuthnRequest + POST-binding LogoutRequest | ✅ AuthnRequest; LogoutRequest ✅ unit | POST-binding AuthnRequest intake; POST-binding LogoutRequest parse/verify unit-tested (the REDIRECT binding is exercised for SLO) |
 | No-stored-SLO-endpoint fallback → 200 `text/xml` LogoutResponse | ✅ unit | `slo.go` fallback; unit-tested only |
 | No-session SSO → 302 to `Issuer+/login?return_to=<SSO URL>` | ✅ unit | the login-bounce branch is unit-tested only |
@@ -278,7 +278,7 @@ Handlers are `IdP` methods in `pkg/protocol/saml`; routes mounted in `pkg/server
 | Item | Status | Notes |
 |---|---|---|
 | All tokens via `crypto/rand` | ✅ | 32 bytes session/enrollment/pairing secret/browser cookie, 64 bytes WebAuthn user handle |
-| Bearer tokens in KV keyed by digest | ✅ | console and forward-auth sessions, sign-out passes, authorization codes, partial sessions, federation flows and confirmation grants, and pairings are stored under the SHA-256 of the token (`kv.TokenKey`); enrollment tokens stay in `enrollment.token` as issued, so the invitation list can show the link again |
+| Bearer tokens in KV keyed by digest | ✅ | console and forward-auth sessions, sign-out passes, authorization codes, partial sessions, federation flows and confirmation grants, and pairings are stored under the SHA-256 of the token (`kv.TokenKey`); enrollment tokens stay in `enrollment.token` as issued, so the invitation list can show the link again (an admin invitation's link only within the sudo window) |
 | Pairing code: rejection-sampled, unambiguous alphabet, ~40 bits | ✅ | 8 chars from 30-char alphabet |
 | JWT signing: RS256 (2048-bit RSA) | ✅ design | asymmetric, widely supported |
 | Unified `signing_key` for OIDC + SAML (use sig\|enc, kid rotation) | ✅ schema | `signing_key.use` |
@@ -309,7 +309,7 @@ Handlers are `IdP` methods in `pkg/protocol/saml`; routes mounted in `pkg/server
 | Rate limit on auth-sensitive endpoints (`/auth/*`) | ✅ | `pkg/authn/ratelimit` + per-account `auth_throttle`; no per-IP caps — the argon2id concurrency limit bounds `/auth/password/begin` — see "Rate limiting policy". Multi-replica caveat (in-process limiter); cross-surface coupling (login↔sudo share `auth_throttle`) |
 | OpenAPI spec for management API | ✅ | huma-generated |
 | Admin UI for accounts | ✅ | `/admin/users` and `/admin/users/$id` (`dashboard/src/routes/_protected.admin._admin.users*.tsx`) |
-| Management HTTP API for OIDC clients / SAML SPs / upstream IdPs / signing keys / groups / app-access | ✅ | Application creation, assignment changes, providers, signing keys, groups, accounts, and instance settings require an admin. Exact application assignees may use that application's existing detail and policy operations. `registerSudoOpHTTP` adds sudo, body-size, and content-type checks to the supplied base gate for the operations sudo protects — deleting an application or identity provider, editing an identity provider, OIDC secret rotation, the signing-key lifecycle, and verifying or promoting another account's email address; `registerAdminBodyOpHTTP` applies body controls without sudo to every other write, such as application create/edit, manager assignment, instance settings and groups. Audit events cover each mutation. Full route table in `api.md` |
+| Management HTTP API for OIDC clients / SAML SPs / upstream IdPs / signing keys / groups / app-access | ✅ | Application creation, assignment changes, providers, signing keys, groups, accounts, and instance settings require an admin. Exact application assignees may use that application's existing detail and policy operations, except that only an admin changes `requireConsent`, the redirect URIs of a client that skips consent, or a forward-auth host. `registerSudoOpHTTP` adds sudo, body-size, and content-type checks to the supplied base gate for the operations sudo protects — deleting an application or identity provider, editing an identity provider, OIDC secret rotation, the signing-key lifecycle, and verifying or promoting another account's email address; `registerAdminBodyOpHTTP` applies body controls without sudo to every other write, such as application create/edit, manager assignment, instance settings and groups. Audit events cover each mutation. Full route table in `api.md` |
 | Admin dashboard UI pages for OIDC clients / SAML SPs / upstream IdPs | ✅ | `dashboard/src/routes/_protected.admin*`: `/admin/oidc-applications`, `/admin/forward-auth-apps`, `/admin/saml-applications`, `/admin/identity-providers`, `/admin/users`, `/admin/invitations`, `/admin/logs`; signing keys under `/admin/settings` |
 | Consent screen | ✅ | `/oauth/authorize` sends a `require_consent` client to `/consent` unless a stored grant covers every requested scope; `prompt=consent` forces it; `prompt=none` → `consent_required` (`pkg/protocol/oidc/authorize.go`) |
 | Audit-log export / SIEM | ⚠️ deferred | append-only PG `credential_event` table for now |
@@ -360,7 +360,7 @@ The OIDC OP surface (`pkg/protocol/oidc/*`) uses an RS256 alg-allowlist (rejects
 - `/oauth/authorize` treats a disabled-mid-session account as signed out — the guard `sess==nil || sess.Data==nil || (sess.Account!=nil && sess.Account.Disabled)` → login bounce. (unit-tested)
 - RFC 6749 §5.2 — `invalid_client` 401 carries `WWW-Authenticate` when Basic auth was used.
 - Rate-limit 429s use the `temporarily_unavailable` OAuth code.
-- `validateAccessToken` asserts `aud == issuer`. Every access token carries the same `aud`, so `aud` cannot tell a resource server which application a token was issued to: a token from one client passes another application's self-validating resource server unless that server checks `client_id` (`integration.md`, "Access tokens"). `/userinfo` re-applies the token's own client's access policy and `/oauth/introspect` answers only the client the token was issued to.
+- `validateAccessToken` asserts `aud == issuer`. Every access token carries the same `aud`, so `aud` cannot tell a resource server which application a token was issued to: a token from one client passes another application's self-validating resource server unless that server checks `client_id` (`integration.md`, "Access tokens"). `/userinfo` and `/oauth/introspect` apply the same standing check (access policy, consent, revocation of the token's `sid`, enabled client), and introspection answers only the client the token was issued to.
 - The `revoked_jti` denylist is pruned hourly by a background goroutine in `Serve()` (`PruneExpiredRevokedJTI`) to bound growth.
 - `/oidc/logout` rejects an access token (`typ:at+jwt`) presented as an `id_token_hint`.
 - The refresh grant fails closed (revokes the family) if token minting fails after a rotation, instead of locking the client out.

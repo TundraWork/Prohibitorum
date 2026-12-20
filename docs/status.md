@@ -42,7 +42,9 @@ reference.
 - A first sign-in through a provider asks the member to confirm the new
   identity before a session is issued. Members link and unlink identities
   themselves; the last sign-in method cannot be removed.
-- Display name, verified email, and avatar sync from the provider on sign-in.
+- Display name and avatar sync from the provider on sign-in, and so does an
+  email address the provider verifies through the standard `email` claim,
+  within its allowed domains.
 
 **Downstream protocols** ([`integration.md`](./integration.md))
 
@@ -99,6 +101,55 @@ reference.
 - Federated accounts re-authenticate through the upstream provider; upstream
   refresh tokens are not stored.
 - SAML assertions and NameIDs are signed but not encrypted.
+- With several replicas, changes to the sign-in page appearance, maintenance
+  mode and client-IP handling take effect on the replica that saved them; the
+  others keep their cached copy until they restart.
+- A session that stays active never expires: only inactivity, sign-out or
+  revocation ends it.
+- Disabling or deleting an identity provider stops new sign-ins through it;
+  sessions, tokens and personal access tokens already issued stay valid until
+  they expire or are revoked.
+- Revocation is not retried when the store fails. If the database fails while
+  a signed-out or ended session is being marked revoked, the forward-auth
+  sessions and access tokens it issued last until they expire. If ending the
+  other sessions fails after a credential change, the change is saved and the
+  other sessions stay signed in. Both failures are logged.
+- `/oauth/authorize` and `/oidc/logout` accept only `GET`. RP-initiated logout
+  shows no confirmation page, so a page that holds a user's ID token can send
+  that user's browser to `/oidc/logout` and end the session it holds.
+- Every failed upstream callback writes an audit row, so an anonymous caller can
+  add rows to the audit log at the rate the reverse proxy allows.
+
+## Upgrading
+
+- From v0.0.1-beta1, v0.0.1-beta2 or v1.0.0-preview1: the upgrade sets every
+  OIDC, forward-auth and SAML application to unrestricted, because the earlier
+  access tables are replaced. Set the restriction and groups again on each
+  application that was restricted.
+- From v1.1.0 to the next release:
+  - Forward-auth sessions, authorization codes in flight, password-step
+    partial sessions and federation flows in progress end, because their store
+    keys are now token digests. Users sign in to each forward-auth application
+    once more.
+  - Migration `059` rewrites forward-auth hosts to their canonical form. It
+    stops and names the applications when two of them are spellings of one
+    host, and disables an application whose host has no canonical form until an
+    admin corrects it.
+  - Migration `060` changes upstream providers set to PKCE `plain`, or to `off`
+    without a verifiable ID token, to `S256`.
+  - Migration `062` removes claim aliases that targeted identity claims
+    (`email`, `email_verified`, `preferred_username`, `username`, `role`,
+    `groups`, `attributes`).
+  - An invitation verified through a provider before the upgrade needs to be
+    verified again, in the browser that completes it.
+  - `upstream-idp create` and `rotate-secret` take the client secret from
+    `--client-secret-file` (`-` for standard input); `--client-secret` is gone.
+  - Tokens name their account in the internal `urn:prohibitorum:account` claim
+    instead of `urn:prohibitorum:account_id`. Applications identify the user by
+    `sub`.
+  - `/oidc/logout` ends a session only when the request comes from the browser
+    holding it; a server-to-server call with an ID token hint no longer signs
+    the user out.
 
 ## Roadmap
 
