@@ -1,5 +1,5 @@
 [tools]
-go = "1.26.5"
+go = "1.26.12"
 node = "24"
 sqlc = "1.30.0"
 "aqua:pressly/goose" = "3.27.0"
@@ -25,7 +25,7 @@ lockfile = true
 [env]
 # mise is the single Go source of truth (no goenv). Forbid Go's transparent
 # toolchain auto-download so it can't fetch a different compiler behind mise's
-# back — `go.mod`'s `go 1.26` stays the language floor. See docs/tooling.md.
+# back — `go.mod`'s `go 1.26.0` stays the language floor. See docs/tooling.md.
 GOTOOLCHAIN = "local"
 
 # Dev defaults for the server, so `mise run dev:*`, `./prohibitorum` and ad-hoc

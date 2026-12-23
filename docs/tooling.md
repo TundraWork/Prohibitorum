@@ -8,7 +8,7 @@
 
 | Tool | Pin | Backend | Notes |
 |------|-----|---------|-------|
-| Go | `go = "1.26.5"` | core | Pinned patch within the 1.26 line (GO-2026-5856). `GOTOOLCHAIN=local` forbids auto-download |
+| Go | `go = "1.26.12"` | core | Pinned patch within the 1.26 line; raise it when govulncheck reports standard-library advisories. `GOTOOLCHAIN=local` forbids auto-download |
 | Node | `node = "24"` | core | Frontend runtime |
 | pnpm | `pnpm = "12.4.2"` | registry | Frontend package manager, installed directly by mise |
 | sqlc | `sqlc = "1.30.0"` | registry | `sqlc generate` → `pkg/db` (config `sqlc.yaml`) |
@@ -24,7 +24,7 @@
 ## Go
 
 - **mise is the single Go source of truth.** No goenv `.go-version` (gitignored).
-- `GOTOOLCHAIN=local` (set in mise `[env]`) — Go never auto-downloads a compiler behind mise's back (<https://go.dev/doc/toolchain>). `go.mod`'s `go 1.26` remains the language floor; `mise.toml` pins the exact patch (1.26.5) to stay ahead of GO-2026-5856.
+- `GOTOOLCHAIN=local` (set in mise `[env]`) — Go never auto-downloads a compiler behind mise's back (<https://go.dev/doc/toolchain>). `go.mod`'s `go 1.26.0` remains the language floor; `mise.toml` pins the exact patch (1.26.12) so release builds carry the standard-library security fixes.
 - Reproducible build flags everywhere: `CGO_ENABLED=0 go build -tags nodynamic -trimpath -ldflags="-s -w"`.
 
 ## Frontend
